@@ -284,6 +284,10 @@ class Windows(QObject):
             if f.bar is not None:
                 f.bar.close()
                 f.bar.deleteLater()
+                f.bar = None
+            if self._pending is f:   # it closed before sway showed its bar: frame the next app
+                self._pending = None
+                self._next_bar()
             return
         for f in list(self._frames.values()):
             if f.bar_con == cid:   # its bar went away on its own: leave the app as it is
@@ -311,8 +315,8 @@ class Windows(QObject):
 
     def _apply(self, f, ws=None):
         ws = ws or self._workspace()
-        if not ws or f.frame_con is None:
-            return
+        if not ws or f.frame_con is None or f.bar is None or f.bar_con is None:
+            return   # not framed yet, or its bar went away (then the app is left as it is)
         x, y, w, h = self._rect(f, ws)
         swaymsg(f"[con_id={f.frame_con}] resize set width {w} px height {h} px",
                 f"[con_id={f.frame_con}] move position {x - ws['x']} {y - ws['y']}",

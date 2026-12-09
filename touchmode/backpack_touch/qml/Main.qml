@@ -93,6 +93,7 @@ ApplicationWindow {
         function onLaunched(line) { output.append(line + "\n"); win.runState = "LAUNCHED" }
         function onStarted(cl) { win.runState = "RUNNING"; output.append("$ " + cl + "\n") }
         function onFinished(code) { win.runState = "EXIT " + code; output.append("\n[exit " + code + "]\n") }
+        function onStopped() { win.runState = "STOPPED"; output.append("\n[stopped]\n") }
         function onError(e) { win.runState = "ERROR // " + e; output.append("error: " + e + "\n") }
     }
 
