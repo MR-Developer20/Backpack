@@ -65,14 +65,14 @@ ComboBox {
         required property var modelData
         required property int index
         readonly property bool on: box.currentIndex === index
-        width: ListView.view ? ListView.view.width : box.width
+        width: ListView.view ? ListView.view.width - ListView.view.leftMargin - ListView.view.rightMargin : box.width
         height: Theme.touch
         padding: 0
         background: Item {
             Chamfer {   // the row Up/Down is on (keyboard, Stream Deck): the focus ring
                 visible: box.visualFocus && box.highlightedIndex === opt.index
-                anchors.fill: parent; anchors.margins: -Theme.s(2)
-                cut: Theme.cutSm + Theme.s(2)
+                anchors.fill: parent; anchors.margins: -Theme.s(4)   // 2px outside, like every focus ring
+                cut: Theme.cutSm + Theme.s(4)
                 color: "transparent"; borderColor: Theme.focus; borderWidth: 2
             }
             Chamfer {
@@ -97,14 +97,15 @@ ComboBox {
     popup: Popup {
         y: box.height + Theme.space1
         width: box.width
-        padding: Theme.space2
-        implicitHeight: Math.min(list.contentHeight + padding * 2, box.Window.height ? box.Window.height * 0.6 : 100000)
+        padding: Theme.space1   // + the list's s(4) margins = space2, room for the rows' focus ring
+        implicitHeight: Math.min(list.implicitHeight + padding * 2, box.Window.height ? box.Window.height * 0.6 : 100000)
         background: Chamfer { cut: Theme.cutSm; color: Theme.panel; borderColor: Theme.borderStrong }
         contentItem: ListView {
             id: list
             clip: true
-            spacing: Theme.space1
-            implicitHeight: contentHeight
+            topMargin: Theme.s(4); bottomMargin: Theme.s(4); leftMargin: Theme.s(4); rightMargin: Theme.s(4)
+            spacing: Theme.space2   // the focus ring (2-4px outside a row) stays clear of the next row
+            implicitHeight: contentHeight + topMargin + bottomMargin
             model: box.popup.visible ? box.delegateModel : null
             currentIndex: box.highlightedIndex
             boundsBehavior: Flickable.StopAtBounds

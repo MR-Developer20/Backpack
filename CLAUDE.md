@@ -187,7 +187,7 @@ make release
   touchmode/backpack_touch/manifest.py: Network = the six network categories, Data = `disks`,
   `recovery`, `files`, `transfer` (also listed in scripts/gen-package-list.py CATEGORIES). Reboot/
   Shutdown moved from the top bar into SettingsSheet.qml (gear button). Settings QObject
-  (settings.py): `uiScale` 0.75–1.6 saved to ~/.config/backpack/gui.json and bound to
+  (settings.py): `uiScale` 0.5–1.6 saved to ~/.config/backpack/gui.json and bound to
   `Theme.scale`; every size in QML comes from Theme (`Theme.s(px)`), and `compact` triggers at
   `width < Theme.s(1100)`. **Load to RAM** = `sudo -n python3 -m backpack_touch.toram run`: copies
   the squashfs behind live-boot's read-only loop device into a tmpfs at /run/backpack-ram, swaps the
@@ -231,7 +231,7 @@ make release
   CLI Mode = amber); `selected: true` = the design's 2px accent border (toggled chips, Split,
   Keyboard, the gear while Settings is open, the selected tile and Wi-Fi row; a focused text field
   likewise); keyboard focus = 2px acid ring 2px outside. One filled primary per view (Run / Connect /
-  Load to RAM / Open); command and choice chips are outline-selected. UI size range 0.75–1.6, the
+  Load to RAM / Open); command and choice chips are outline-selected. UI size range 0.5–1.6, the
   slider applies live. Sheets (Settings, System monitor, Wi-Fi) share Sheet.qml (scrim over the whole
   window via `parent: Overlay.overlay`, hull panel cut-lg padded space-6, title + micro facts strip,
   scrolls with BpScrollBar placed in the right padding) and SheetHeading.qml (uppercase label +

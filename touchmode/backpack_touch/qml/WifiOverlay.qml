@@ -26,6 +26,9 @@ Sheet {
     readonly property bool enterprise: selectedSecurity.indexOf("802.1X") >= 0
     // an SSID as the shell would need it, for the command lines under the buttons
     function select(n) { selectedSsid = n.ssid; selectedSecured = n.secured; selectedSecurity = n.security; pw.text = "" }
+    // nothing carries over to the next time the sheet opens: no selection, no password (it may have
+    // been shown in clear), no old message
+    function reset() { selectedSsid = ""; selectedSecured = false; selectedSecurity = ""; pw.text = ""; showPw = false; lastMessage = "" }
     function quoted(s) { return /^[A-Za-z0-9_.:@-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'" }
     title: "Wi-Fi"
     facts: overlay.busy ? "SCANNING" : (overlay.status.indexOf("Connected") === 0 ? "CONNECTED" : (overlay.hasDevice ? "NOT CONNECTED" : "NO ADAPTER"))
@@ -33,11 +36,16 @@ Sheet {
 
     // The sheet is created hidden at startup, often before NetworkManager has the adapter up,
     // so scan each time it is opened rather than once at creation.
-    onVisibleChanged: if (visible) wifi.scan()
+    onVisibleChanged: if (visible) wifi.scan(); else reset()
     Connections {
         target: wifi
         function onMessage(m) { overlay.lastMessage = m }
-        function onNetworksChanged() {   // test hook BACKPACK_DEMO_WIFI_SELECT=<ssid>
+        function onNetworksChanged() {
+            // the selected network is gone from the scan (out of range, adapter unplugged): drop it
+            if (overlay.selectedSsid !== "" && !overlay.networks.some(function (n) { return n.ssid === overlay.selectedSsid })) {
+                overlay.selectedSsid = ""; overlay.selectedSecured = false; overlay.selectedSecurity = ""; pw.text = ""
+            }
+            // test hook BACKPACK_DEMO_WIFI_SELECT=<ssid>
             if (demoWifiSelect === "" || overlay.selectedSsid !== "") return
             for (var i = 0; i < overlay.networks.length; i++) if (overlay.networks[i].ssid === demoWifiSelect) overlay.select(overlay.networks[i])
         }
@@ -55,6 +63,8 @@ Sheet {
         Layout.fillWidth: true
         Layout.preferredHeight: Theme.s(300)
         clip: true
+        // the rows' focus ring sits 2px outside them: margins keep it clear of the clip
+        topMargin: Theme.s(4); bottomMargin: Theme.s(4); leftMargin: Theme.s(4)
         model: overlay.networks
         spacing: Theme.space2
         ScrollBar.vertical: BpScrollBar {}
@@ -62,15 +72,15 @@ Sheet {
             id: row
             required property var modelData
             readonly property bool on: overlay.selectedSsid === modelData.ssid
-            width: list.width - Theme.s(24)
+            width: list.width - Theme.s(28)
             height: Theme.touch
             activeFocusOnTab: true   // keyboard / Stream Deck: Space or Enter selects the network
             Keys.onSpacePressed: overlay.select(row.modelData)
             Keys.onReturnPressed: overlay.select(row.modelData)
             Chamfer {   // focus ring
                 visible: row.activeFocus
-                anchors.fill: parent; anchors.margins: -Theme.s(3)
-                cut: Theme.cutSm + Theme.s(3)
+                anchors.fill: parent; anchors.margins: -Theme.s(4)   // 2px outside
+                cut: Theme.cutSm + Theme.s(4)
                 color: "transparent"; borderColor: Theme.focus; borderWidth: 2
             }
             Chamfer {
@@ -178,7 +188,7 @@ Sheet {
                          : "nmcli dev wifi connect " + overlay.quoted(overlay.selectedSsid)
                            + (overlay.selectedSecured ? (pw.text.length > 0 ? " password " + "\u2022".repeat(Math.min(12, pw.text.length)) : " password <password>") : "")
                 // a secured network needs a password unless NetworkManager already has one saved
-                enabled: !overlay.busy && !overlay.enterprise && (!overlay.selectedSecured || overlay.selectedKnown || pw.text.length > 0)
+                enabled: overlay.hasDevice && !overlay.busy && !overlay.enterprise && (!overlay.selectedSecured || overlay.selectedKnown || pw.text.length > 0)
                 onClicked: { system.hideKeyboard(); wifi.connectTo(overlay.selectedSsid, pw.text, overlay.selectedSecurity) }
             }
             TouchButton {
