@@ -8,8 +8,10 @@ IMAGE      ?= backpack-build
 # `make build-all` builds both.
 EDITION    ?= normal
 # EDEX=1 (default) builds the eDEX-UI deb for the extras edition's Extra tab; EDEX=0 skips it.
-# A failed eDEX build only warns: the ISO still builds and the Extra tab lists the other apps.
+# A failed eDEX build only warns (the ISO still builds and the Extra tab lists the other apps),
+# unless EDEX_REQUIRED=1 (release tag builds): then it fails the build.
 EDEX       ?= 1
+EDEX_REQUIRED ?= 0
 ISO        := build/backpack$(if $(filter extras,$(EDITION)),-extras).iso
 ifeq ($(filter $(EDITION),normal extras),)
 $(error EDITION must be normal or extras, not "$(EDITION)")
@@ -43,18 +45,21 @@ touch-deb:
 	scripts/build-touchmode-deb.sh
 
 edex-deb: ## eDEX-UI (Extra tab) -> live/config/packages.chroot/edex-ui_*.deb, in the backpack-edex container
+	@# a failed rebuild must not leave the previous deb behind to be shipped
+	rm -f live/config/packages.chroot/edex-ui_*.deb
 	$(DOCKER) build -t backpack-edex -f tools/docker/Dockerfile.edex tools/docker
 	$(DOCKER) run --rm -v $(CURDIR):/work -w /work/touchmode/edex backpack-edex sh /work/scripts/build-edex.sh
 	scripts/build-edex-deb.sh
 
 build: manifest fetch touch-deb docker-image
-	$(if $(filter extras,$(EDITION)),$(if $(filter 1,$(EDEX)),$(MAKE) edex-deb || echo "WARNING: eDEX-UI was not built; the Extra tab will not list it (EDEX=0 skips this step)"),rm -f live/config/packages.chroot/edex-ui_*.deb)
+	$(if $(filter extras,$(EDITION)),$(if $(filter 1,$(EDEX)),$(MAKE) edex-deb || { if [ "$(EDEX_REQUIRED)" = 1 ]; then echo "ERROR: eDEX-UI was not built and EDEX_REQUIRED=1"; exit 1; fi; echo "WARNING: eDEX-UI was not built; the Extra tab will not list it (EDEX=0 skips this step)"; }),rm -f live/config/packages.chroot/edex-ui_*.deb)
 	@# live-build skips stages it already ran: a build of the other edition starts from a clean tree
 	@if [ -d live/.build ] && [ "$$(cat build/.edition 2>/dev/null)" != "$(EDITION)" ]; then \
 		echo "edition changed to $(EDITION): make clean first"; $(MAKE) clean; fi
 	mkdir -p build/logs
 	echo $(EDITION) > build/.edition
-	$(LB_RUN) lb config 2>&1 | tail -n 5
+	$(LB_RUN) lb config > $(CURDIR)/build/logs/config.log 2>&1 || { tail -n 40 $(CURDIR)/build/logs/config.log; exit 1; }
+	tail -n 5 $(CURDIR)/build/logs/config.log
 	$(LB_RUN) lb build > $(CURDIR)/build/logs/build.log 2>&1 || { tail -n 40 $(CURDIR)/build/logs/build.log; exit 1; }
 	cp live/live-image-amd64.hybrid.iso $(ISO)
 	ls -l $(ISO)
@@ -72,24 +77,25 @@ distclean: clean
 	$(LB_RUN) lb clean --purge 2>/dev/null || true
 	rm -rf build/
 
+# the test, mkusb and ventoy targets use the ISO of $(EDITION) (build/backpack.iso or build/backpack-extras.iso)
 test-bios:
-	scripts/test-qemu.sh --headless
+	scripts/test-qemu.sh --headless --iso $(ISO)
 
 test-uefi:
-	scripts/test-qemu.sh --headless --uefi
+	scripts/test-qemu.sh --headless --uefi --iso $(ISO)
 
 test-usb-img:
-	scripts/mkusb.sh --image build/test-usb.img --size $(SIZE) --yes
+	scripts/mkusb.sh --image build/test-usb.img --size $(SIZE) --yes --iso $(ISO)
 
 test-persist:
-	scripts/test-persist.sh
+	scripts/test-persist.sh --iso $(ISO)
 
 test-touch:
-	scripts/test-qemu.sh --headless --touch --direct --append "backpack.ui=touch backpack.demo=fping" --tag touch --keep-alive 20
+	scripts/test-qemu.sh --headless --iso $(ISO) --touch --direct --append "backpack.ui=touch backpack.demo=fping" --tag touch --keep-alive 20
 
 mkusb:
 	@test -n "$(DEV)" || { echo "usage: make mkusb DEV=/dev/sdX [SIZE=5G] [KEEP=1]"; exit 1; }
-	sudo scripts/mkusb.sh --size $(SIZE) $(if $(KEEP),--keep-persistence) $(DEV)
+	sudo scripts/mkusb.sh --size $(SIZE) $(if $(KEEP),--keep-persistence) --iso $(ISO) $(DEV)
 
 mkusb-gui:
 	scripts/mkusb-gui.py
@@ -108,4 +114,4 @@ release:
 
 
 ventoy: ## build the Ventoy deliverable (ISO + auto_memdisk ventoy.json + README)
-	scripts/make-ventoy-iso.sh
+	scripts/make-ventoy-iso.sh --iso $(ISO)
