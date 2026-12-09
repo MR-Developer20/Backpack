@@ -82,6 +82,8 @@ make test-persist   # persistence matrix (BIOS/UEFI x normal/toram)
 make release        # staged ISO + SHA256SUMS in build/release/ (EDITION=extras for the other one)
 ```
 
+The test, `mkusb` and `ventoy` targets use the ISO of `EDITION` too (e.g. `make test-bios EDITION=extras`).
+
 Build on a native Debian/Ubuntu host without Docker by passing `USE_DOCKER=0` (needs
 `live-build` >= 2023 and root). On Ubuntu this will not work — its `live-build` is a dead fork.
 
@@ -99,7 +101,9 @@ docker build -t backpack-edex -f tools/docker/Dockerfile.edex tools/docker
 scripts/build-edex-deb.sh        # -> live/config/packages.chroot/edex-ui_*.deb
 ```
 
-Without it the image still builds; the tile (and the Extra tab, while eDEX-UI is its only entry) simply does not appear.
+Without it the image still builds and the eDEX-UI tile simply does not appear; the Extra tab
+still lists the other apps (LTris, GNOME Web). Release tag builds set `EDEX_REQUIRED=1`, which
+makes a failed eDEX-UI build fail the extras ISO instead.
 
 ### Releases
 
@@ -111,8 +115,9 @@ publishes a GitHub release with both ISOs (`backpack-live-<tag>-amd64.iso` and
 git tag v1.0.0 && git push origin v1.0.0
 ```
 
-Running the workflow by hand (Actions → release → Run workflow) builds the same files as
-workflow artifacts without publishing.
+Running the workflow by hand (Actions → release → Run workflow) builds the ISOs and USB writers
+as workflow artifacts without publishing; there is no combined `SHA256SUMS` then (the publish step
+writes it), so hash the downloaded files yourself (`sha256sum *.iso`).
 
 ## Write to a USB stick
 
@@ -214,6 +219,11 @@ Everything is driven by one file, `manifest/tools.yaml`. To add a tool:
    ```bash
    make manifest      # rewrites live/config/package-lists/backpack.list.chroot
    ```
+
+   Tools in category `extra` (the Extra tab) are not in `backpack.list.chroot`: they go to
+   `live/config/package-lists/extras.list.chroot`, which is only written by
+   `make manifest EDITION=extras` (and removed for the normal edition), so they ship only in
+   the extras ISO (`make build EDITION=extras`).
 
 3. `make build`. For an upstream `.deb` or apt key, `make fetch` downloads and checksum-verifies
    it first (`make build` runs it automatically).

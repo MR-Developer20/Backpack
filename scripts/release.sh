@@ -18,7 +18,8 @@ OUT="$ROOT/build/release"
 mkdir -p "$OUT"
 cp -f "$ISO" "$OUT/$NAME"
 cd "$OUT"
-sha256sum *.iso > SHA256SUMS
+# only the ISO staged by this run: older ISOs left in build/release/ are not vouched for
+sha256sum "$NAME" > SHA256SUMS
 SIZE=$(( $(stat -c%s "$NAME") / 1048576 ))
 echo "Release staged in build/release/:"
 echo "  $NAME  (${SIZE} MiB)"
