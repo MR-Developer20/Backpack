@@ -1,8 +1,10 @@
 """Run manifest commands and stream their output to QML; session controls (split, keyboard, Wi-Fi)."""
+import codecs
 import os
 import shlex
+import signal
 import subprocess
-from PySide6.QtCore import QEvent, QObject, QProcess, QTimer, Property, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QProcess, QTimer, Property, Signal, Slot
 from PySide6.QtGui import QInputDevice
 
 from . import manifest
@@ -13,11 +15,99 @@ TERM_APP_ID = "backpack-term"     # Terminal button: fullscreen foot (sway rule 
 KEYBOARD_PROC = "wvkbd-mobintl"
 
 
+STOP_GRACE_MS = 1500   # Stop: SIGTERM to the tool's process group, SIGKILL if it is still there after this
+
+
+def _proc_table():
+    """{pid: (ppid, pgid)} for every process, from /proc (readable for root processes too)."""
+    table = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/stat") as f:
+                stat = f.read()
+        except OSError:
+            continue
+        fields = stat[stat.rindex(")") + 2:].split()   # after "pid (comm) ": state ppid pgrp ...
+        table[int(d)] = (int(fields[1]), int(fields[2]))
+    return table
+
+
+def _kill_targets(pid):
+    """What to signal to reach everything a streamed tool started: `-<pgid>` for its process group
+    (it runs in its own session, so pgid == pid), plus any descendant that left the group, e.g. the
+    command sudo runs in its own pty session (Debian's default `use_pty`). If the tool somehow is
+    not a group leader, only it and its descendants: never the launcher's own group."""
+    table = _proc_table()
+    pgid = table.get(pid, (0, 0))[1]
+    group = pgid == pid
+    children = {}
+    for p, (ppid, _g) in table.items():
+        children.setdefault(ppid, []).append(p)
+    out, todo = [], list(children.get(pid, []))
+    while todo:
+        p = todo.pop()
+        todo += children.get(p, [])
+        if not (group and table[p][1] == pgid):
+            out.append(str(p))
+    return ([f"-{pid}"] if group else [str(pid)]) + out
+
+
+class _ToolProc(QProcess):
+    """One streamed run: its own UTF-8 decoder (a character can be split across two reads), whether
+    it runs through sudo (then only `sudo -n kill` can signal it) and whether Stop was pressed."""
+
+    def __init__(self, argv, parent):
+        super().__init__(parent)
+        self.argv = argv
+        self.sudo = argv[0] == "sudo"
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.stop_requested = False
+        self.escalate = QTimer(self)   # a child: it dies with the process object, never fires late
+        self.escalate.setSingleShot(True)
+        self.escalate.setInterval(STOP_GRACE_MS)
+        try:   # its own session + process group, so Stop reaches its children (Qt >= 6.6)
+            params = QProcess.UnixProcessParameters()
+            params.flags = QProcess.UnixProcessFlag.CreateNewSession
+            self.setUnixProcessParameters(params)
+        except AttributeError:
+            self.setChildProcessModifier(os.setsid)
+
+
+def _signal_tool(p, sig, wait=False):
+    """Send SIGTERM/SIGKILL (`sig` = "TERM" / "KILL") to a tool's whole process group."""
+    pid = int(p.processId())
+    if pid <= 0:
+        return
+    targets = _kill_targets(pid)
+    if p.sudo:   # a root process: the live user's passwordless sudo signals it
+        argv = ["sudo", "-n", "kill", f"-{sig}", "--"] + targets
+        if wait:
+            try:
+                subprocess.run(argv, timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        else:
+            QProcess.startDetached(argv[0], argv[1:])
+        return
+    signum = signal.SIGTERM if sig == "TERM" else signal.SIGKILL
+    for t in targets:
+        try:
+            if t.startswith("-"):
+                os.killpg(int(t[1:]), signum)
+            else:
+                os.kill(int(t), signum)
+        except OSError:
+            pass
+
+
 class Runner(QObject):
     output = Signal(str)
     started = Signal(str)
     launched = Signal(str)   # a GUI/terminal tool was started detached: the line for the pane + LAUNCHED
     finished = Signal(int)
+    stopped = Signal()       # the run ended because Stop was pressed (instead of finished(code))
     runningChanged = Signal()
     error = Signal(str)
 
@@ -25,6 +115,9 @@ class Runner(QObject):
         super().__init__(parent)
         self._tools = {t["id"]: t for t in tools}
         self._proc = None
+        app = QCoreApplication.instance()
+        if app is not None:   # before __main__'s aboutToQuit -> stop(): the event loop is ending
+            app.aboutToQuit.connect(self.shutdown)
 
     @Property(bool, notify=runningChanged)
     def running(self):
@@ -32,8 +125,17 @@ class Runner(QObject):
 
     @Property(int, notify=runningChanged)
     def pid(self):
-        """The running tool's pid (0 when idle), so Stop can show `kill -TERM <pid>`."""
+        """The running tool's pid (0 when idle), so Stop can show `kill -TERM <pid>`. The tool leads
+        its own process group, so this is also the group Stop signals."""
         return int(self._proc.processId()) if self.running else 0
+
+    @Property(str, notify=runningChanged)
+    def stopCommand(self):
+        """What Stop runs, as a shell line: SIGTERM to the tool's process group (SIGKILL follows
+        after STOP_GRACE_MS)."""
+        pid = self.pid
+        prefix = "sudo -n " if self._proc is not None and self._proc.sudo else ""
+        return f"{prefix}kill -TERM -- -{pid if pid else '<pid>'}"
 
     @Slot(str, int, "QVariantMap", result=str)
     def commandLine(self, tool_id, cmd_index, values):
@@ -63,20 +165,16 @@ class Runner(QObject):
                                           + shlex.join([TERMINAL, "sh", "-c", script])])
             self.launched.emit(f"opened in terminal: {manifest.display(argv)}")
             return
-        self.stop()
-        p = QProcess(self)
+        self.stop()   # a previous run (if any) dies in the background; its signals are ignored from here
+        p = _ToolProc(argv, self)
         p.setProcessChannelMode(QProcess.MergedChannels)
-        p.readyReadStandardOutput.connect(lambda: self.output.emit(
-            bytes(p.readAllStandardOutput().data()).decode("utf-8", "replace")))
-        p.finished.connect(self._finished)
-
-        def _error(e, prog=argv[0]):
-            self.error.emit(f"{prog}: {e.name if hasattr(e, 'name') else e}")
-            if e == QProcess.ProcessError.FailedToStart:   # no finished() follows: release the Run button
-                self._proc = None
-                self.runningChanged.emit()
-        p.errorOccurred.connect(_error)
-        p.started.connect(self.runningChanged.emit)   # the pid is known only once it has started
+        # slots find their process with sender(): no closure holds the Runner (a reference cycle
+        # through a child would let Python free the Runner while that child is being deleted)
+        p.readyReadStandardOutput.connect(self._on_output)
+        p.finished.connect(self._on_finished)
+        p.errorOccurred.connect(self._on_error)
+        p.escalate.timeout.connect(self._on_escalate)
+        p.started.connect(self._on_started)   # the pid is known only once it has started
         p.setProgram(argv[0])
         p.setArguments(argv[1:])
         self._proc = p
@@ -84,19 +182,98 @@ class Runner(QObject):
         p.start()
         self.runningChanged.emit()
 
+    @Slot()
+    def _on_output(self):
+        self._read(self.sender())
+
     @Slot(int, "QProcess::ExitStatus")
-    def _finished(self, code, status):
-        self.finished.emit(code)
-        self._proc = None
-        self.runningChanged.emit()
+    def _on_finished(self, code, status):
+        self._finished(self.sender(), code, status)
+
+    @Slot("QProcess::ProcessError")
+    def _on_error(self, e):
+        self._error(self.sender(), e)
+
+    @Slot()
+    def _on_escalate(self):
+        self._escalate(self.sender().parent())
+
+    @Slot()
+    def _on_started(self):
+        p = self.sender()
+        if p.stop_requested:   # Stop was pressed (or a new run replaced it) before it had started
+            self._term(p)
+        if p is self._proc:
+            self.runningChanged.emit()
+
+    def _read(self, p):
+        text = p.decoder.decode(bytes(p.readAllStandardOutput().data()))
+        if text and p is self._proc:
+            self.output.emit(text)
+
+    def _error(self, p, e):
+        if e == QProcess.ProcessError.FailedToStart and p is not self._proc:
+            p.deleteLater()   # replaced already; no finished() follows
+        if p is not self._proc:
+            return
+        if e == QProcess.ProcessError.Crashed and p.stop_requested:
+            return   # our own SIGTERM/SIGKILL: finished() reports it as "stopped"
+        self.error.emit(f"{p.argv[0]}: {e.name if hasattr(e, 'name') else e}")
+        if e == QProcess.ProcessError.FailedToStart:   # no finished() follows: release the Run button
+            self._proc = None
+            self.runningChanged.emit()
+            p.deleteLater()
+
+    def _finished(self, p, code, status):
+        self._read(p)
+        tail = p.decoder.decode(b"", final=True)
+        p.escalate.stop()
+        if p is self._proc:
+            if tail:
+                self.output.emit(tail)
+            self._proc = None
+            if p.stop_requested:
+                self.stopped.emit()
+            else:
+                self.finished.emit(code)
+            self.runningChanged.emit()
+        p.deleteLater()
+
+    def _escalate(self, p):
+        if p.state() != QProcess.NotRunning:
+            _signal_tool(p, "KILL")
 
     @Slot()
     def stop(self):
-        if self._proc is not None and self._proc.state() != QProcess.NotRunning:
-            self._proc.terminate()
-            if not self._proc.waitForFinished(1500):
-                self._proc.kill()
-                self._proc.waitForFinished(1000)
+        """SIGTERM the running tool's process group and return at once; SIGKILL follows after
+        STOP_GRACE_MS if it is still running (a second Stop sends it now). Never blocks the UI."""
+        p = self._proc
+        if p is None or p.state() == QProcess.NotRunning:
+            return
+        if p.stop_requested:
+            p.escalate.stop()
+            self._escalate(p)
+            return
+        p.stop_requested = True
+        if p.state() == QProcess.Starting:   # no pid yet: _on_started signals the group
+            return
+        self._term(p)
+
+    def _term(self, p):
+        _signal_tool(p, "TERM")
+        p.escalate.start()
+
+    @Slot()
+    def shutdown(self):
+        """The app is quitting (no event loop left for the timer): stop the tool with short waits."""
+        p = self._proc
+        if p is None or p.state() == QProcess.NotRunning:
+            return
+        p.stop_requested = True
+        _signal_tool(p, "TERM", wait=True)
+        if not p.waitForFinished(1000):
+            _signal_tool(p, "KILL", wait=True)
+            p.waitForFinished(500)
 
 
 def _sway_tree_has_app_id(app_id):
@@ -303,6 +480,7 @@ class Wifi(QObject):
                 return
             out = bytes(p.readAllStandardOutput().data()).decode("utf-8", "replace")
             self._procs.remove(p)
+            p.deleteLater()
             done(code, out)
         p.finished.connect(_fin)
         # FailedToStart never gets a finished(); any other error (e.g. Crashed) does, with the real output

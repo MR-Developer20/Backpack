@@ -254,7 +254,9 @@ make release
   `<name>` slot with placeholders=True = the chip's `template`); runner.commandLine() returns it and
   Main.updateRunLine() re-runs it on ToolForm.changed / chip / tool change; the Run row echoes it as
   `$ …` (phosphor) beside the micro status strip (LAUNCHED also for gui/tty tools, which now emit
-  `started`); Stop shows `kill -TERM <pid>` with runner.pid. Settings: Load to RAM = settings.ramCommand,
+  `started`); Stop shows `kill -TERM <pid>` with runner.pid. Streamed tools run in their own session (QProcess CreateNewSession), so pid = pgid; Stop is
+  asynchronous: SIGTERM to the group (`sudo -n kill` for sudo'd tools), SIGKILL after 1.5 s, and the run ends
+  with runner `stopped` (STOPPED, not EXIT 15); runner.stopCommand is the exact line (`kill -TERM -- -<pgid>`). Settings: Load to RAM = settings.ramCommand,
   Switch to CLI Mode = settings.cliCommand (`[sudo -n ]backpack-cli-mode`, a 2-line sh script in
   touchmode/bin shipped by the deb: `systemctl isolate multi-user.target && chvt 1`), Reboot/Shut down =
   system.rebootCommand/poweroffCommand (`[sudo -n ]systemctl reboot|poweroff`; the live user has
