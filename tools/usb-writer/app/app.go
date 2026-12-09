@@ -11,8 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2"
@@ -36,9 +38,10 @@ var appIcon []byte
 
 // App is bound to the window; its exported methods are callable from frontend/dist/app.js.
 type App struct {
-	ctx     context.Context
-	mu      sync.Mutex
-	running bool
+	ctx      context.Context
+	mu       sync.Mutex
+	running  bool
+	closeMsg atomic.Bool // the "write in progress" dialog is showing
 }
 
 type Info struct {
@@ -53,6 +56,34 @@ type WriteRequest struct {
 	Device string `json:"device"`
 	SizeGB int    `json:"sizeGB"`
 	Keep   bool   `json:"keep"`
+	// the chosen drive as the list showed it: the writer refuses a disk that no longer matches
+	ExpectSize int64  `json:"expectSize"`
+	ExpectID   string `json:"expectId"`
+}
+
+func (r WriteRequest) expect() flash.Expect { return flash.Expect{Size: r.ExpectSize, ID: r.ExpectID} }
+
+// writing says whether a write job runs.
+func (a *App) writing() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running
+}
+
+// beforeClose keeps the window open while a write runs: closing it would kill the write
+// (in-process on Windows and macOS) and leave a half-written drive.
+func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	if !a.writing() {
+		return false
+	}
+	if a.closeMsg.CompareAndSwap(false, true) {
+		go func() { // not on the UI thread that asked to close
+			defer a.closeMsg.Store(false)
+			wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.WarningDialog, Title: "Writing the drive",
+				Message: "The drive is still being written. Wait until the write finishes, then close the window."})
+		}()
+	}
+	return true
 }
 
 func (a *App) startup(ctx context.Context) { a.ctx = ctx }
@@ -86,8 +117,16 @@ func (a *App) PickISO() (*flash.ISOInfo, error) {
 
 func (a *App) Inspect(path string) flash.ISOInfo { return flash.InspectISO(path) }
 
-func (a *App) args(r WriteRequest) []string {
+// args is the command line for r; withExpect adds the chosen drive's identity (the worker's
+// copy; the command shown to the user stays short and is checked against the drive list).
+func (a *App) args(r WriteRequest, withExpect bool) []string {
 	args := []string{"--iso", r.ISO}
+	if withExpect && r.ExpectSize > 0 {
+		args = append(args, "--expect-size", strconv.FormatInt(r.ExpectSize, 10))
+	}
+	if withExpect && r.ExpectID != "" {
+		args = append(args, "--expect-id", r.ExpectID)
+	}
 	if r.Keep {
 		args = append(args, "--keep-persistence")
 	} else {
@@ -99,7 +138,7 @@ func (a *App) args(r WriteRequest) []string {
 // Command is the equivalent command line, shown in the Run row.
 func (a *App) Command(r WriteRequest) string {
 	parts := []string{"backpack-usb-writer"}
-	for _, s := range a.args(r) {
+	for _, s := range a.args(r, false) {
 		parts = append(parts, shellQuote(s))
 	}
 	return strings.Join(parts, " ")
@@ -134,7 +173,7 @@ func (a *App) Write(r WriteRequest) error {
 	go func() {
 		defer func() { a.mu.Lock(); a.running = false; a.mu.Unlock() }()
 		if inProcess() {
-			flash.Run(flash.Options{ISO: r.ISO, Device: r.Device, Persist: int64(r.SizeGB) << 30, Keep: r.Keep}, a.emit)
+			flash.Run(flash.Options{ISO: r.ISO, Device: r.Device, Persist: int64(r.SizeGB) << 30, Keep: r.Keep, Expect: r.expect()}, a.emit)
 			return
 		}
 		a.runElevated(r)
@@ -172,7 +211,7 @@ func (a *App) runElevated(r WriteRequest) {
 		a.emit(flash.Event{Error: err.Error(), End: true})
 		return
 	}
-	args := append([]string{"--yes", "--json", status}, a.args(r)...)
+	args := append([]string{"--yes", "--json", status}, a.args(r, true)...)
 	a.emit(flash.Event{Phase: "auth", Log: "Asking for your password"})
 
 	done := make(chan struct{})
@@ -259,6 +298,7 @@ func runGUI() error {
 		BackgroundColour: &options.RGBA{R: 7, G: 9, B: 10, A: 255},
 		AssetServer:      &assetserver.Options{Assets: assets},
 		OnStartup:        app.startup,
+		OnBeforeClose:    app.beforeClose,
 		Bind:             []interface{}{app},
 		DragAndDrop:      &options.DragAndDrop{EnableFileDrop: true},
 		Windows:          &windows.Options{Theme: windows.Dark},

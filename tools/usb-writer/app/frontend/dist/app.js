@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 const api = () => window.go.main.App;
 const GiB = 1024 ** 3;
 
-const state = { rel: null, info: null, iso: null, drives: [], sel: null, keep: false, size: 5, running: false, finished: false, phases: {}, t0: 0 };
+const state = { rel: null, info: null, iso: null, drives: [], sel: null, selKey: "", keep: false, size: 5, running: false, finished: false, phases: {}, t0: 0 };
 
 function human(n) {
   let f = n;
@@ -18,6 +18,10 @@ function human(n) {
 }
 
 function drive() { return state.drives.find((d) => d.path === state.sel) || null; }
+
+// what identifies the chosen drive: a different stick that gets the same path is not it
+function driveKey(d) { return `${d.path}|${d.size}|${d.id || ""}`; }
+function selectDrive(d) { state.sel = d ? d.path : null; state.selKey = d ? driveKey(d) : ""; }
 
 function maxSize() {
   const d = drive();
@@ -142,7 +146,9 @@ function renderMode() {
 }
 
 function request() {
-  return { iso: state.iso ? state.iso.path : "", device: state.sel || "", sizeGB: state.size, keep: state.keep };
+  const d = drive();
+  return { iso: state.iso ? state.iso.path : "", device: state.sel || "", sizeGB: state.size, keep: state.keep,
+    expectSize: d ? d.size : 0, expectId: d ? d.id || "" : "" };
 }
 
 let cmdSeq = 0;
@@ -256,7 +262,8 @@ function onJob(e) {
       for (const el of document.querySelectorAll(".phase")) el.className = "phase micro done";
       $("meter").firstElementChild.style.width = "100%";
       $("rate").textContent = "DONE";
-      setStatus("Finished. You can remove the drive.", "ok");
+      if (e.warning) setStatus("Written, but " + e.warning + ".", "warn");
+      else setStatus("Finished. You can remove the drive.", "ok");
     }
     refreshDrives(true);
   }
@@ -270,7 +277,12 @@ async function refreshDrives(keepStatus) {
     state.drives = [];
     log("error: " + err, true);
   }
-  if (!drive()) state.sel = state.drives.length === 1 ? state.drives[0].path : null;
+  // the chosen drive is gone, or another one now has its path: choose again. A single drive
+  // is picked for the user only when nothing was chosen yet, never after a write (keepStatus):
+  // that would quietly put another drive behind the Write button.
+  const had = state.sel, cur = drive();
+  if (had && (!cur || driveKey(cur) !== state.selKey)) selectDrive(null);
+  if (!had && !keepStatus && state.drives.length === 1) selectDrive(state.drives[0]);
   const d = drive();
   if (d && !state.running && !keepStatus) state.keep = !!d.persistence;
   const status = $("status").textContent, cls = $("status").className;
@@ -430,7 +442,7 @@ function drawDragon() {
 async function boot() {
   $("iso-pick").onclick = async () => setISO(await api().PickISO());
   $("refresh").onclick = () => refreshDrives(false);
-  driveDD = dropdown($("drive-dd"), "drive", (v) => { state.sel = v; state.keep = !!(drive() && drive().persistence); state.finished = false; render(); });
+  driveDD = dropdown($("drive-dd"), "drive", (v) => { selectDrive(state.drives.find((d) => d.path === v)); state.keep = !!(drive() && drive().persistence); state.finished = false; render(); });
   modeDD = dropdown($("mode-dd"), "mode", (v) => { state.keep = v === "keep"; state.finished = false; render(); });
   $("size").oninput = (e) => { state.size = +e.target.value; render(); };
   $("size-dec").onclick = () => step(-1);

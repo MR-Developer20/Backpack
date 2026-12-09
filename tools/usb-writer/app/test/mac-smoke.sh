@@ -1,7 +1,7 @@
 #!/bin/sh
 # macOS smoke test (CI): run the built app binary as root the way the window's worker runs
 # (minimal environment, --json status file) against a disk image attached as /dev/diskN, and
-# print every event. Usage: test/mac-smoke.sh path/to/binary
+# print every event. --allow-disk-image: the writer refuses virtual disks otherwise. Usage: test/mac-smoke.sh path/to/binary
 set -eu
 BIN="$1"
 NAME="${2:-$(basename "$BIN")}"
@@ -27,11 +27,11 @@ set +e
 if [ "${VIA:-sudo}" = osascript ]; then
   # the window's path: do shell script ... with administrator privileges (root already, so no prompt)
   q() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
-  CMD="{ echo started; $(q "$BIN") --yes --json $(q "$W/events.jsonl") --iso $(q "$W/fake.iso") --size 100M $DEV; rc=\$?; echo exited \$rc; exit \$rc; } >>$(q "$W/output.log") 2>&1"
+  CMD="{ echo started; $(q "$BIN") --allow-disk-image --yes --json $(q "$W/events.jsonl") --iso $(q "$W/fake.iso") --size 100M $DEV; rc=\$?; echo exited \$rc; exit \$rc; } >>$(q "$W/output.log") 2>&1"
   AS="$(printf %s "$CMD" | sed 's/\\/\\\\/g; s/"/\\"/g')"
   sudo osascript -e "do shell script \"$AS\" with administrator privileges"
 else
-  sudo env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "$BIN" --yes --json "$W/events.jsonl" \
+  sudo env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "$BIN" --allow-disk-image --yes --json "$W/events.jsonl" \
     --iso "$W/fake.iso" --size 100M "$DEV" > "$W/output.log" 2>&1
 fi
 rc=$?

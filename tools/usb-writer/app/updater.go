@@ -123,6 +123,9 @@ func (a *App) RestartApp() error {
 	if path == "" {
 		return errors.New("no update installed")
 	}
+	if a.writing() {
+		return errors.New("a drive is being written: restart when the write has finished")
+	}
 	if err := update.Restart(path); err != nil {
 		return err
 	}
