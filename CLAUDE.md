@@ -325,6 +325,12 @@ make release
   write the stick is unmounted again and powered off (udisksctl power-off, else eject), like macOS ejects. ISO
   downloads go to XDG_DOWNLOAD_DIR (user-dirs.dirs) when set. CI writes a loop device as root (TestLoopDevice,
   BACKPACK_TEST_LOOP; `allowLoop` lets openDisk take a loop device in tests only).
+  Target re-check: the window sends the chosen drive's size + id (serial; model on macOS) as `--expect-size/--expect-id`;
+  openDisk re-runs the ListDrives filter (also without them: the CLI only writes listed drives) before unmounting
+  anything. Linux system disks = findmnt -nvo SOURCE of / /boot /boot/efi /usr /run/live/medium + swap, walked up with
+  lsblk -s; macOS excludes the APFS physical store of /. `--allow-disk-image` (tests only) admits loop/hdiutil disks
+  (mac-smoke.sh passes it). Closing the window or RestartApp is refused while a write runs. The GTK writer's .deb
+  command is `backpack-usb-writer-gtk` (the Go CLI owns `backpack-usb-writer`).
 - (interface fields) Manifest arg `type: interface` (+ optional `kind: any|wifi|wired|monitor`, `options`
   for fixed extras like `any`) replaces typed `wlan0`/`eth0` defaults, which never matched trixie's
   predictable names (wlp2s0, enp3s0, wlx…). manifest.interfaces(kind) reads /sys/class/net (type 803 =
