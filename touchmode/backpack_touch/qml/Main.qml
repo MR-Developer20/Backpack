@@ -43,6 +43,15 @@ ApplicationWindow {
     property bool monitorOpen: false
     property string runState: ""     // the status strip: LAUNCHED / RUNNING / EXIT n / ERROR // ...
     property string runLine: ""      // the command line Run will execute, as the form stands
+    // One runner, many tools: the runner's output and status belong to the tool Run was pressed in
+    // (runToolId). The pane shows them only while that tool is open; open another tool and the pane
+    // starts empty, the running tool's output keeps collecting in runSaved and comes back with it.
+    property string runToolId: ""
+    property string runSaved: ""
+    property string runSavedState: ""
+    property string paneToolId: ""   // whose output the pane holds now
+    readonly property bool runHere: !!tool && tool.id === runToolId
+    readonly property bool busyElsewhere: !!(runner && runner.running) && !runHere
 
     // Theme.scale = the UI size slider, lowered in 0.05 steps while even the narrowest top bar (tabs +
     // five icon buttons, no meter) is wider than the window, so the gear stays on screen. Assigned, not
@@ -69,7 +78,18 @@ ApplicationWindow {
     // switching section resets the chip to its first category and keeps the open tool only if it belongs there
     function selectSection(sec) { section = sec; category = firstCategory(sec); if (tool && tool.section !== sec) tool = null }
 
-    function selectTool(t) { cmdIndex = 0; tool = t; runState = "" }   // reset cmdIndex first: bindings index tool.commands[cmdIndex]
+    function selectTool(t) { cmdIndex = 0; tool = t; headFlick.contentY = 0 }   // reset cmdIndex first: bindings index tool.commands[cmdIndex]
+    function syncPane() {   // on every tool change: park the running tool's output, show the new tool's
+        var id = tool ? tool.id : ""
+        if (id === paneToolId) return
+        if (paneToolId !== "" && paneToolId === runToolId) { runSaved = output.text; runSavedState = runState }
+        if (id !== "" && id === runToolId) { output.text = runSaved; runState = runSavedState }
+        else { output.clear(); runState = "" }
+        paneToolId = id
+    }
+    // runner signals go through these two: to the pane when the running tool is open, else parked
+    function runOut(s) { if (runHere) output.append(s); else runSaved = (runSaved + s).slice(-150000) }
+    function setRunState(st) { if (runHere) runState = st; else runSavedState = st }
     // the command Run will execute with the form's current values; `<name>` stays where a
     // required field is still empty (run() then reports that as an error)
     function updateRunLine() {
@@ -83,17 +103,18 @@ ApplicationWindow {
     function runCurrent() {
         if (!tool) return
         output.clear()
+        runToolId = tool.id; runSaved = ""; runSavedState = ""; runState = ""
         runner.run(tool.id, cmdIndex, form.values())
     }
 
     Connections {
         target: runner
         // the status strip states facts in micro caps; the pane itself echoes the command line
-        function onOutput(s) { output.append(s) }
-        function onLaunched(line) { output.append(line + "\n"); win.runState = "LAUNCHED" }
-        function onStarted(cl) { win.runState = "RUNNING"; output.append("$ " + cl + "\n") }
-        function onFinished(code) { win.runState = "EXIT " + code; output.append("\n[exit " + code + "]\n") }
-        function onError(e) { win.runState = "ERROR // " + e; output.append("error: " + e + "\n") }
+        function onOutput(s) { win.runOut(s) }
+        function onLaunched(line) { win.runOut(line + "\n"); win.setRunState("LAUNCHED") }
+        function onStarted(cl) { win.setRunState("RUNNING"); win.runOut("$ " + cl + "\n") }
+        function onFinished(code) { win.setRunState("EXIT " + code); win.runOut("\n[exit " + code + "]\n") }
+        function onError(e) { win.setRunState("ERROR // " + e); win.runOut("error: " + e + "\n") }
     }
 
     // ---------------------------------------------------------------- top bar
@@ -167,10 +188,10 @@ ApplicationWindow {
                             activeFocusOnTab: true
                             Keys.onSpacePressed: win.selectSection(tab.modelData.id)
                             Keys.onReturnPressed: win.selectSection(tab.modelData.id)
-                            Chamfer {
+                            Chamfer {   // focus ring, 2px outside the tab (its underline is the bottom edge)
                                 visible: tab.activeFocus
-                                anchors.fill: parent; anchors.topMargin: Theme.s(2); anchors.bottomMargin: Theme.s(6)
-                                cut: Theme.cutSm; color: "transparent"; borderColor: Theme.focus; borderWidth: 2
+                                anchors.fill: parent; anchors.margins: -Theme.s(4)
+                                cut: Theme.cutSm + Theme.s(4); color: "transparent"; borderColor: Theme.focus; borderWidth: 2
                             }
                         }
                     }
@@ -354,7 +375,8 @@ ApplicationWindow {
                             visible: !win.appMode   // the form still supplies its defaults to runCurrent()
                             Layout.fillWidth: true
                             id: form
-                            command: win.tool ? win.tool.commands[win.cmdIndex] : null
+                            tool: win.tool
+                            cmdIndex: win.cmdIndex
                             onChanged: win.updateRunLine()
                         }
                     }
@@ -375,8 +397,8 @@ ApplicationWindow {
                     }
                     TouchButton {
                         visible: !win.appMode; text: "Stop"; textColor: Theme.danger; borderColor: Theme.danger
-                        command: "kill -TERM " + ((runner && runner.running) ? runner.pid : "<pid>")
-                        enabled: !!(runner && runner.running); onClicked: runner.stop()
+                        command: "kill -TERM " + ((runner && runner.running && win.runHere) ? runner.pid : "<pid>")
+                        enabled: !!(runner && runner.running) && win.runHere; onClicked: runner.stop()
                     }
                     TouchButton { visible: !win.appMode; text: "Clear"; onClicked: output.clear() }
                     Text { font.family: Theme.fontSans
@@ -398,7 +420,9 @@ ApplicationWindow {
                         id: status
                         readonly property bool root: !!win.tool && win.cmdIndex < win.tool.commands.length && win.tool.commands[win.cmdIndex].needs_root
                         Layout.maximumWidth: Theme.s(480)
-                        text: win.runState + (win.runState !== "" && root ? " // ROOT" : "")
+                        // another tool is still running: say which (its Stop is in its own pane)
+                        text: win.busyElsewhere ? "RUNNING // " + (win.toolById(win.runToolId) ? win.toolById(win.runToolId).name : win.runToolId)
+                              : win.runState + (win.runState !== "" && root ? " // ROOT" : "")
                         color: text.indexOf("ERROR") === 0 ? Theme.danger : Theme.muted
                         font.family: Theme.fontSans; font.pixelSize: Theme.microFont; font.weight: Font.Medium
                         font.letterSpacing: Theme.microFont * 0.16; font.capitalization: Font.AllUppercase; elide: Text.ElideRight
@@ -407,6 +431,7 @@ ApplicationWindow {
                 Item { visible: win.appMode; Layout.fillHeight: true }
                 OutputPane {
                     id: output
+                    objectName: "outputPane"
                     visible: !win.appMode
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -456,7 +481,7 @@ ApplicationWindow {
     // back here as requests. Its arrows and Select move and press keyboard focus directly.
     readonly property string openSheet: settingsOpen ? "settings" : (wifiOpen ? "wifi" : (monitorOpen ? "monitor" : ""))
     function deckSync() { if (deck) deck.setLauncher(tool ? tool.id : "", section, openSheet) }
-    onToolChanged: deckSync()
+    onToolChanged: { syncPane(); deckSync() }
     onSectionChanged: deckSync()
     onOpenSheetChanged: deckSync()
     Connections {
@@ -470,11 +495,12 @@ ApplicationWindow {
                 win.tool = null
                 if (system.keyboardVisible) system.hideKeyboard()
             } else if (action === "settings") {
+                if (win.wifiOpen) system.hideKeyboard()   // wvkbd would stay up over the Settings sheet
                 win.wifiOpen = win.monitorOpen = false
                 settings.refresh(); win.settingsOpen = true
             } else if (action === "section") win.selectSection(arg)
             else if (action === "run") { if (win.tool && !(runner && runner.running)) win.runCurrent() }
-            else if (action === "stop") runner.stop()
+            else if (action === "stop") { if (win.runHere) runner.stop() }
             else if (action === "keyboard") system.toggleKeyboard()
             else if (action === "back") {   // the innermost thing open closes
                 if (win.settingsOpen && settingsSheet.ask !== "") settingsSheet.ask = ""

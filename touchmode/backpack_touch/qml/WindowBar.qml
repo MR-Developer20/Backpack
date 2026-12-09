@@ -15,6 +15,20 @@ Window {
     property bool asking: false
     // the bar's height without sway's strip; windows.py sizes the bar's sway container to it
     readonly property int contentH: Theme.chipH + Theme.space2 * 2
+    // the buttons look 48px (chipH) but take touches over Theme.touch: the background is inset by
+    // `pad` (+ `pad2`, the odd pixel) on each side; spacing and margins subtract it again
+    readonly property int pad: Math.floor((Theme.touch - Theme.chipH) / 2)
+    readonly property int pad2: Theme.touch - Theme.chipH - pad
+    component BarButton: TouchButton {
+        implicitHeight: Theme.touch
+        topInset: bar.pad; bottomInset: bar.pad2
+        focusPolicy: Qt.NoFocus
+    }
+    component IconButton: BarButton {
+        compact: true
+        implicitWidth: Theme.touch
+        leftInset: bar.pad; rightInset: bar.pad2
+    }
     signal closeRequested()
     signal maximizeRequested()
     signal splitRequested()
@@ -27,35 +41,29 @@ Window {
 
     Row {
         id: buttons
-        anchors.left: parent.left; anchors.leftMargin: Theme.space2
+        anchors.left: parent.left; anchors.leftMargin: Theme.space2 - bar.pad
         anchors.verticalCenter: parent.verticalCenter
-        spacing: Theme.space2
-        TouchButton {
-            compact: true; icon.name: "close"
-            implicitWidth: Theme.chipH; implicitHeight: Theme.chipH
+        spacing: Theme.space2 - bar.pad - bar.pad2
+        IconButton {
+            icon.name: "close"
             textColor: Theme.danger; borderColor: Theme.danger
-            focusPolicy: Qt.NoFocus
             onClicked: bar.closeRequested()
         }
-        TouchButton {
-            compact: true; icon.name: bar.maximized ? "restore" : "maximize"
-            implicitWidth: Theme.chipH; implicitHeight: Theme.chipH
-            focusPolicy: Qt.NoFocus
+        IconButton {
+            icon.name: bar.maximized ? "restore" : "maximize"
             onClicked: bar.maximizeRequested()
         }
-        TouchButton {
-            compact: true; icon.name: "split"
-            implicitWidth: Theme.chipH; implicitHeight: Theme.chipH
+        IconButton {
+            icon.name: "split"
             selected: bar.side !== "" || bar.asking
             borderColor: selected ? Theme.accent : Theme.borderStrong
-            focusPolicy: Qt.NoFocus
             onClicked: bar.splitRequested()
         }
     }
 
     Text {   // the app's name
         visible: !bar.asking
-        anchors.left: buttons.right; anchors.leftMargin: Theme.space4
+        anchors.left: buttons.right; anchors.leftMargin: Theme.space4 - bar.pad2
         anchors.right: parent.right; anchors.rightMargin: Theme.space4
         anchors.verticalCenter: parent.verticalCenter
         text: bar.appTitle.toUpperCase()
@@ -67,7 +75,7 @@ Window {
 
     Row {   // split: which side
         visible: bar.asking
-        anchors.left: buttons.right; anchors.leftMargin: Theme.space4
+        anchors.left: buttons.right; anchors.leftMargin: Theme.space4 - bar.pad2
         anchors.verticalCenter: parent.verticalCenter
         spacing: Theme.space2
         Text {
@@ -77,22 +85,16 @@ Window {
             font.letterSpacing: Theme.microFont * 0.16
             color: Theme.muted
         }
-        TouchButton {
+        BarButton {
             text: bar.portrait ? "Top" : "Left"
-            implicitHeight: Theme.chipH
-            focusPolicy: Qt.NoFocus
             onClicked: bar.sideChosen("a")
         }
-        TouchButton {
+        BarButton {
             text: bar.portrait ? "Bottom" : "Right"
-            implicitHeight: Theme.chipH
-            focusPolicy: Qt.NoFocus
             onClicked: bar.sideChosen("b")
         }
-        TouchButton {
+        BarButton {
             text: "Cancel"
-            implicitHeight: Theme.chipH
-            focusPolicy: Qt.NoFocus
             onClicked: bar.asking = false
         }
     }
