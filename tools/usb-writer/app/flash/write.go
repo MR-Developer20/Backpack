@@ -15,6 +15,7 @@ type Drive struct {
 	Path        string   `json:"path"`        // what the writer opens: /dev/sdb, /dev/disk4, \\.\PhysicalDrive2
 	Display     string   `json:"display"`     // short name for the UI: /dev/sdb, disk4, Disk 2
 	Name        string   `json:"name"`        // vendor + model
+	ID          string   `json:"id"`          // serial number (or the model where the OS shows none): see Expect
 	Bus         string   `json:"bus"`         // USB, SD, ...
 	Size        int64    `json:"size"`        // bytes
 	Persistence bool     `json:"persistence"` // carries a Backpack persistence partition
@@ -27,7 +28,8 @@ type Options struct {
 	Device  string
 	Persist int64
 	Keep    bool
-	Force   bool // allow disks larger than MaxDisk
+	Force   bool   // allow disks larger than MaxDisk
+	Expect  Expect // the drive the user chose; a disk that no longer matches is refused
 }
 
 // Event is one progress report; the GUI and the --json worker mode both use it.
@@ -38,6 +40,8 @@ type Event struct {
 	Log   string `json:"log,omitempty"`
 	Error string `json:"error,omitempty"`
 	End   bool   `json:"end,omitempty"` // last event of the job (success or Error)
+	// on the done event: written, but not safe to pull yet (unmount or eject failed)
+	Warning string `json:"warning,omitempty"`
 }
 
 const (
@@ -201,7 +205,7 @@ func Run(o Options, emit func(Event)) (err error) {
 	}
 
 	emit(Event{Phase: "prepare", Log: "Opening " + o.Device})
-	dev, err := openDevice(o.Device, emit)
+	dev, err := openDevice(o.Device, o.Expect, emit)
 	if err != nil {
 		return err
 	}
@@ -226,7 +230,8 @@ func Run(o Options, emit func(Event)) (err error) {
 		if !ok {
 			return errors.New("no partition labelled 'persistence' on this drive: use a fresh install instead")
 		}
-		if isoSectors > uint64(p.Start) {
+		// the image's own partition table may reach past the image file (as the fresh path allows for)
+		if max(table.End(), isoSectors) > uint64(p.Start) {
 			return errors.New("the new image would overlap the persistence partition: use a fresh install (this erases persistence)")
 		}
 		pStart, pSectors = uint64(p.Start), uint64(p.Sectors)
@@ -325,7 +330,11 @@ func Run(o Options, emit func(Event)) (err error) {
 	if err := dev.Sync(); err != nil {
 		return err
 	}
-	dev.finish(emit)
+	if err := dev.finish(emit); err != nil {
+		w := fmt.Sprintf("the drive is written, but %v: unmount or eject it yourself before you remove it", err)
+		emit(Event{Phase: "done", Log: "Done, but " + w, Warning: w, End: true})
+		return nil
+	}
 	emit(Event{Phase: "done", Log: "Done. You can remove the drive.", End: true})
 	return nil
 }

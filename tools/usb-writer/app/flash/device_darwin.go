@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,7 +20,11 @@ func diskutilPlist(v any, args ...string) error {
 	if err != nil {
 		return fmt.Errorf("diskutil %s: %w", args[0], err)
 	}
-	_, err = plist.Unmarshal(out, v)
+	return unmarshalPlist(out, v)
+}
+
+func unmarshalPlist(b []byte, v any) error {
+	_, err := plist.Unmarshal(b, v)
 	return err
 }
 
@@ -34,6 +39,48 @@ type duInfo struct {
 	WholeDisk           bool
 	Internal            bool
 	VirtualOrPhysical   string
+	ParentWholeDisk     string
+	APFSPhysicalStores  []struct{ APFSPhysicalStore string }
+}
+
+var wholeDiskRe = regexp.MustCompile(`^disk[0-9]+`)
+
+// bootDisks returns the physical disk(s) behind / ("disk0"): the whole disk of the root
+// volume, and for APFS the physical stores of its container (the container's own disk is a
+// synthesized, virtual one).
+func bootDisks() map[string]bool {
+	out := map[string]bool{}
+	var root duInfo
+	if diskutilPlist(&root, "info", "/") != nil {
+		return out
+	}
+	add := func(id string) {
+		if w := wholeDiskRe.FindString(id); w != "" {
+			out[w] = true
+		}
+	}
+	add(root.ParentWholeDisk)
+	add(root.DeviceIdentifier)
+	for _, s := range root.APFSPhysicalStores {
+		add(s.APFSPhysicalStore)
+	}
+	var apfs struct {
+		Containers []struct {
+			ContainerReference string
+			PhysicalStores     []struct{ DeviceIdentifier string }
+		}
+	}
+	// `diskutil apfs list -plist` (the subcommand has two words, so not diskutilPlist)
+	if b, err := exec.Command("diskutil", "apfs", "list", "-plist").Output(); err == nil && unmarshalPlist(b, &apfs) == nil {
+		for _, c := range apfs.Containers {
+			if out[c.ContainerReference] {
+				for _, s := range c.PhysicalStores {
+					add(s.DeviceIdentifier)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // ListDrives returns external physical disks (USB sticks, SD cards).
@@ -53,10 +100,12 @@ func ListDrives() ([]Drive, error) {
 	if err := diskutilPlist(&list, "list", "external", "physical"); err != nil {
 		return nil, err
 	}
+	boot := bootDisks()
 	var out []Drive
 	for _, d := range list.AllDisksAndPartitions {
 		var info duInfo
-		if err := diskutilPlist(&info, "info", d.DeviceIdentifier); err != nil || info.Internal {
+		if err := diskutilPlist(&info, "info", d.DeviceIdentifier); err != nil || info.Internal ||
+			boot[d.DeviceIdentifier] || info.VirtualOrPhysical == "Virtual" {
 			continue
 		}
 		size := info.TotalSize
@@ -69,6 +118,7 @@ func ListDrives() ([]Drive, error) {
 		if dr.Name == "" {
 			dr.Name = strings.TrimSpace(info.IORegistryEntryName)
 		}
+		dr.ID = dr.Name // diskutil shows no serial number
 		if dr.Name == "" {
 			dr.Name = "External drive"
 		}
@@ -90,7 +140,12 @@ func ListDrives() ([]Drive, error) {
 	return out, nil
 }
 
-func openDisk(path string, emit func(Event)) (*device, error) {
+// diskImage: an hdiutil-attached image, which the CI smoke test writes (AllowDiskImage).
+func diskImage(info duInfo) bool {
+	return AllowDiskImage && info.BusProtocol == "Disk Image"
+}
+
+func openDisk(path string, want Expect, emit func(Event)) (*device, error) {
 	id := strings.TrimPrefix(strings.TrimPrefix(path, "/dev/"), "r")
 	var info duInfo
 	if err := diskutilPlist(&info, "info", id); err != nil {
@@ -101,6 +156,27 @@ func openDisk(path string, emit func(Event)) (*device, error) {
 	}
 	if info.Internal {
 		return nil, fmt.Errorf("%s is an internal disk", path)
+	}
+	if bootDisks()[id] {
+		return nil, fmt.Errorf("%s holds the running system", path)
+	}
+	// the same filter as the drive list, and the drive the user chose: checked before
+	// anything is unmounted
+	if diskImage(info) {
+		if want.Size > 0 && info.TotalSize != want.Size && info.Size != want.Size {
+			return nil, fmt.Errorf("%s is no longer the drive you chose: nothing was written", path)
+		}
+	} else {
+		if info.VirtualOrPhysical == "Virtual" {
+			return nil, fmt.Errorf("%s is a virtual disk (APFS container or disk image), not a USB drive", path)
+		}
+		drives, err := ListDrives()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := checkTarget(drives, "/dev/"+id, want, samePath); err != nil {
+			return nil, err
+		}
 	}
 	emit(Event{Log: "Unmounting " + id})
 	if out, err := exec.Command("diskutil", "unmountDisk", "force", "/dev/"+id).CombinedOutput(); err != nil {
@@ -131,10 +207,13 @@ func openDisk(path string, emit func(Event)) (*device, error) {
 		}
 		return err
 	}
-	d.after = func(emit func(Event)) {
+	d.after = func(emit func(Event)) error {
 		f.Close() // the open rdisk would keep the disk busy
 		emit(Event{Log: "Ejecting " + id})
-		exec.Command("diskutil", "eject", "/dev/"+id).Run()
+		if out, err := exec.Command("diskutil", "eject", "/dev/"+id).CombinedOutput(); err != nil {
+			return fmt.Errorf("could not eject %s: %s", id, strings.TrimSpace(string(out)))
+		}
+		return nil
 	}
 	return d, nil
 }

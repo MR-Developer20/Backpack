@@ -6,11 +6,33 @@ import QtQuick.Layouts
 // changed() whenever a value is edited, so the command line shown next to Run can follow.
 ColumnLayout {
     id: form
-    property var command
+    // the tool and which of its commands: one source, so the remembered values below are always
+    // looked up under the tool the command belongs to
+    property var tool: null
+    property int cmdIndex: 0
+    readonly property var command: tool && cmdIndex < tool.commands.length ? tool.commands[cmdIndex] : null
     property var fieldItems: []
+    // what was typed or picked, per tool and argument name: switching action chips (or tools) and
+    // back reseeds a field from here before falling back to the manifest default
+    property var memory: ({})
     signal changed()
     spacing: Theme.space2
     onCommandChanged: Qt.callLater(changed)
+
+    function seed(a) {
+        var m = tool ? memory[tool.id] : undefined
+        if (m && m.hasOwnProperty(a.name)) {
+            var v = m[a.name]
+            if (a.type === "flag" ? typeof v === "boolean" : typeof v === "string") return v
+        }
+        return a.type === "flag" ? (a.default === true) : String(a.default)
+    }
+    function remember(name, v) {
+        if (!tool) return
+        var m = memory[tool.id] || {}
+        m[name] = v
+        memory[tool.id] = m
+    }
 
     function values() {
         var v = {}
@@ -28,7 +50,8 @@ ColumnLayout {
             id: row
             required property var modelData
             property string argName: modelData.name
-            property var value: modelData.type === "flag" ? (modelData.default === true) : String(modelData.default)
+            property var value: form.seed(modelData)
+            onValueChanged: form.remember(argName, value)
             Layout.fillWidth: true
             spacing: Theme.space3
 
@@ -53,6 +76,7 @@ ColumnLayout {
         id: textC
         Chamfer {
             property var row
+            onRowChanged: if (row) input.text = String(row.value)   // set once (no binding: typing writes row.value): the remembered value, else the default
             cut: Theme.cutSm; color: Theme.panelAlt; borderColor: input.activeFocus ? Theme.focus : Theme.borderStrong; borderWidth: input.activeFocus ? 2 : 1
             TextInput {
                 id: input
@@ -62,13 +86,12 @@ ColumnLayout {
                 readonly property string deckRole: {
                     if (!row) return "text"
                     var a = row.modelData, d = String(a.default)
-                    if (a.type === "int" || /^[0-9.\/]+$/.test(d)) return "ip"
+                    if (a.type === "int" || (/^[0-9.\/]+$/.test(d) && /[0-9]/.test(d))) return "ip"   // "/" alone is a path"
                     return d === "" && /^(target|host|range|ip|address|cidr|subnet|gateway)$/.test(a.name) ? "ip" : "text"
                 }
                 activeFocusOnTab: true
                 selectionColor: Theme.accent; selectedTextColor: Theme.inkOnAccent   // the text the keypad's first digit replaces
                 anchors.fill: parent; anchors.margins: Theme.space3
-                text: row ? String(row.modelData.default) : ""
                 color: Theme.text
                 font.pixelSize: Theme.fontSize
                 font.family: Theme.fontMono
@@ -88,7 +111,7 @@ ColumnLayout {
                 id: sw
                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                 padding: 0; implicitHeight: Theme.touch
-                checked: row ? row.modelData.default === true : false
+                checked: row ? row.value === true : false
                 onToggled: if (row) { row.value = checked; form.changed() }
                 indicator: Chamfer {
                     implicitWidth: Theme.s(96); implicitHeight: Theme.s(44)
@@ -165,25 +188,32 @@ ColumnLayout {
             // has focus, so Up/Down move through it and Enter or Space picks
             readonly property string deckRole: "dropdown"
             readonly property bool deckListOpen: popup.visible
-            function deckOpenList() { refresh(); popup.open() }
+            // opened from the keyboard or the deck: the list's current row and, once it closes, the
+            // field show the focus ring; a finger or mouse gets no ring
+            property bool keyNav: false
+            function openList(byKeys) { keyNav = byKeys; refresh(); popup.open() }
+            function deckOpenList() { openList(true) }
             onRowChanged: {
                 refresh()
                 if (!row) return
-                var d = String(row.modelData.default), have = entries.some(function (e) { return e.name === d })
-                // the manifest default when it exists here, else the first real interface (up ones are listed first)
+                var kept = String(row.value), d = String(row.modelData.default)
+                function has(v) { return entries.some(function (e) { return e.name === v }) }
+                // what was picked before (if still there), the manifest default when it exists here, else
+                // the first real interface (up ones are listed first)
                 var hw = entries.filter(function (e) { return e.name !== "" && row.modelData.options.indexOf(e.name) < 0 })
-                choose(have ? d : (hw.length ? hw[0].name : (entries.length ? entries[0].name : "")))
+                choose(kept !== d && has(kept) ? kept : (has(d) ? d : (hw.length ? hw[0].name : (entries.length ? entries[0].name : ""))))
             }
-            onClicked: deckOpenList()
+            onClicked: openList(pick.visualFocus)   // Space after Tab counts as keys; a tap does not
             padding: 0
             activeFocusOnTab: true
             Accessible.role: Accessible.ComboBox
             Accessible.name: (row ? row.modelData.label : "") + ": " + (row && row.value !== "" ? row.value : "auto")
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
+            Keys.onReturnPressed: openList(true)
+            Keys.onEnterPressed: openList(true)
+            onActiveFocusChanged: if (!activeFocus && !popup.visible) keyNav = false
             background: Item {
-                Chamfer {   // focus ring
-                    visible: pick.visualFocus
+                Chamfer {   // focus ring; after the list closes Qt hands focus back without a Tab reason
+                    visible: pick.visualFocus || (pick.activeFocus && pick.keyNav)
                     anchors.fill: parent; anchors.margins: -Theme.s(4)
                     cut: Theme.cutSm + Theme.s(4)
                     color: "transparent"; borderColor: Theme.focus; borderWidth: 2
@@ -223,7 +253,7 @@ ColumnLayout {
                 y: pick.height + Theme.space1
                 width: pick.width
                 margins: Theme.space2   // stays inside the window; moves up when there is no room below
-                padding: Theme.space2
+                padding: Theme.space1   // + the list's own s(4) margins = space2, room for the rows' focus ring
                 focus: true             // keys go to the list while it is open; Escape closes it
                 onOpened: {
                     var i = 0
@@ -237,7 +267,9 @@ ColumnLayout {
                     id: list
                     readonly property string deckRole: "list"
                     clip: true
-                    implicitHeight: contentHeight
+                    // the rows' focus ring sits 2px outside them: margins keep it clear of the clip
+                    topMargin: Theme.s(4); bottomMargin: Theme.s(4); leftMargin: Theme.s(4); rightMargin: Theme.s(4)
+                    implicitHeight: contentHeight + topMargin + bottomMargin
                     spacing: Theme.space2
                     model: pick.entries
                     focus: true
@@ -254,13 +286,14 @@ ColumnLayout {
                         required property int index
                         readonly property bool on: pick.row && pick.row.value === modelData.name
                         focusPolicy: Qt.NoFocus   // the list keeps focus; the current row shows the ring
-                        width: list.width - (list.contentHeight > list.height ? Theme.s(18) : 0); height: Theme.touch   // clear of the scroll bar
+                        width: list.width - list.leftMargin - list.rightMargin - (list.contentHeight + list.topMargin + list.bottomMargin > list.height ? Theme.s(14) : 0)
+                        height: Theme.touch   // clear of the scroll bar
                         padding: 0
                         background: Item {
                             Chamfer {   // the row Up/Down is on: the focus ring, inside the list's spacing
-                                visible: list.activeFocus && list.currentIndex === opt.index
-                                anchors.fill: parent; anchors.margins: -Theme.s(3)
-                                cut: Theme.cutSm + Theme.s(3)
+                                visible: list.activeFocus && pick.keyNav && list.currentIndex === opt.index
+                                anchors.fill: parent; anchors.margins: -Theme.s(4)
+                                cut: Theme.cutSm + Theme.s(4)
                                 color: "transparent"; borderColor: Theme.focus; borderWidth: 2
                             }
                             Chamfer {

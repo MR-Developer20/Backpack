@@ -3,16 +3,39 @@ name: release
 # standalone USB writer for Linux, Windows and macOS (tools/usb-writer/app), and publishes them
 # as a GitHub release. A manual run (Actions -> release -> Run workflow) builds the same files as
 # workflow artifacts only, without creating a release; so does a pull request that changes this
-# workflow or the packaging scripts (the ISO only when this workflow or scripts/release.sh changed).
+# workflow or the packaging scripts (the ISO only when the ISO build inputs changed, see `changes`).
+# Pushes to main that touch the ISO build inputs, and a monthly scheduled run, build only the ISOs
+# to seed the live-build package cache: tag runs can only restore caches saved on main.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths:   # main only (tag pushes ignore paths): the ISO build inputs, to refresh the cache
+      - .github/workflows/release.yml
+      - Makefile
+      - Dockerfile
+      - manifest/**
+      - live/auto/**
+      - live/config/package-lists/**
+      - scripts/gen-package-list.py
+      - scripts/fetch-upstream.sh
+  schedule:
+    - cron: "17 3 1 * *"   # 1st of the month: the cache key changes monthly, warm the new one
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/release.yml
-      - scripts/build-usb-writer.sh
+      - Makefile
+      - Dockerfile
+      - manifest/**
+      - live/auto/**
+      - live/config/package-lists/**
+      - scripts/gen-package-list.py
+      - scripts/fetch-upstream.sh
       - scripts/release.sh
+      - scripts/build-usb-writer.sh
+      - scripts/mkusb.sh
+      - scripts/mkusb-gui.py
       - tools/usb-writer/**
 
 permissions:
@@ -32,7 +55,8 @@ jobs:
       - id: diff
         run: |
           changed="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"; echo "$changed"
-          if echo "$changed" | grep -qE '^(\.github/workflows/release\.yml|scripts/release\.sh)$'
+          # ISO build inputs (keep in sync with the push/pull_request paths above)
+          if echo "$changed" | grep -qE '^(\.github/workflows/release\.yml|Makefile|Dockerfile|scripts/(release|fetch-upstream)\.sh|scripts/gen-package-list\.py|manifest/.*|live/auto/.*|live/config/package-lists/.*)$'
           then echo iso=true; else echo iso=false; fi | tee -a "$GITHUB_OUTPUT"
 
   iso:
@@ -52,25 +76,39 @@ jobs:
       - name: host dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml
       # live-build keeps every downloaded .deb in live/cache/packages.*; reusing them skips most of
-      # the downloads from deb.debian.org. Tag runs can read the cache saved by a run on main.
-      # The month in the key starts a fresh cache now and then so old package versions don't pile up.
+      # the downloads from deb.debian.org. Caches are SAVED only by runs on main (pushes touching
+      # the ISO inputs, the monthly schedule, or Run workflow on main): tag and PR runs can read
+      # main's caches but not each other's, so saving there would only churn the 10 GB limit.
+      # Key = edition + month + hash of the package inputs; no run id, so an exact hit saves nothing.
+      # The month starts a fresh cache now and then so old package versions don't pile up.
       - name: month (cache key)
         run: echo "MONTH=$(date -u +%Y-%m)" >> "$GITHUB_ENV"
-      - uses: actions/cache@v4
+      - id: cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             live/cache/packages.bootstrap
             live/cache/packages.chroot
-          key: lb-packages-${{ matrix.edition }}-${{ env.MONTH }}-${{ github.run_id }}
+          key: lb-packages-${{ matrix.edition }}-${{ env.MONTH }}-${{ hashFiles('manifest/tools.yaml', 'live/config/package-lists/**', 'live/auto/config') }}
           restore-keys: lb-packages-${{ matrix.edition }}-${{ env.MONTH }}-
       - name: build ${{ matrix.edition }} ISO (live-build in a privileged debian:trixie container)
         # make build writes live-build's output to build/logs/build.log; follow it so progress
         # shows up live in the Actions log.
+        env:
+          # a release must not ship the extras ISO without eDEX-UI: a failed eDEX build fails it
+          EDEX_REQUIRED: ${{ github.ref_type == 'tag' && matrix.edition == 'extras' && '1' || '0' }}
         run: |
           mkdir -p build/logs && : > build/logs/build.log
-          make build EDITION=${{ matrix.edition }} & pid=$!
+          make build EDITION=${{ matrix.edition }} EDEX_REQUIRED="$EDEX_REQUIRED" & pid=$!
           tail -n +1 -F build/logs/build.log --pid=$pid 2>/dev/null &
           wait $pid
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            live/cache/packages.bootstrap
+            live/cache/packages.chroot
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -78,11 +116,13 @@ jobs:
           path: build/logs/build.log
           retention-days: 7
       - name: stage release ISO
+        if: ${{ github.event_name != 'schedule' && (github.event_name != 'push' || github.ref_type == 'tag') }}   # not for cache-warming runs
         env:
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           EDITION: ${{ matrix.edition }}
         run: scripts/release.sh
       - uses: actions/upload-artifact@v4
+        if: ${{ github.event_name != 'schedule' && (github.event_name != 'push' || github.ref_type == 'tag') }}
         with:
           name: iso-${{ matrix.edition }}
           path: build/release/*.iso
@@ -90,6 +130,8 @@ jobs:
           retention-days: 7
 
   usb-writer:
+    # cache-warming runs (push to main, schedule) build the ISOs only
+    if: ${{ github.event_name != 'schedule' && (github.event_name != 'push' || github.ref_type == 'tag') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +147,7 @@ jobs:
 
   # Standalone writer (Go + Wails): one program per OS, built natively on each runner.
   usb-writer-app:
+    if: ${{ github.event_name != 'schedule' && (github.event_name != 'push' || github.ref_type == 'tag') }}
     strategy:
       fail-fast: false
       matrix:

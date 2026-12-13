@@ -22,8 +22,9 @@ stage() {
 # ------------------------------------------------------------------------------ .deb
 DEB="$ROOT/build/deb/backpack-usb-writer"
 rm -rf "$DEB"; stage "$DEB"; install -d "$DEB/DEBIAN" "$DEB/usr/bin"
-printf '#!/bin/sh\nexec python3 /usr/share/backpack-usb-writer/scripts/mkusb-gui.py "$@"\n' > "$DEB/usr/bin/backpack-usb-writer"
-chmod 755 "$DEB/usr/bin/backpack-usb-writer"
+# -gtk: /usr/bin/backpack-usb-writer is the name of the Go writer's CLI (tools/usb-writer/app)
+printf '#!/bin/sh\nexec python3 /usr/share/backpack-usb-writer/scripts/mkusb-gui.py "$@"\n' > "$DEB/usr/bin/backpack-usb-writer-gtk"
+chmod 755 "$DEB/usr/bin/backpack-usb-writer-gtk"
 cat > "$DEB/DEBIAN/control" <<CTL
 Package: backpack-usb-writer
 Version: $VER

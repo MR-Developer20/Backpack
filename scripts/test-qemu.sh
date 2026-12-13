@@ -9,6 +9,9 @@
 #   --disk     boot from a raw disk image (e.g. build/test-usb.img) instead of the ISO; the guest
 #              is shut down gracefully so the persistence partition is flushed
 # Exit 0 when BACKPACK-SELFTEST-DONE appears on the serial log before the timeout.
+# The guest's backpack-selftest.service only runs when asked: every boot here passes the
+# system credential `backpack.selftest` as an SMBIOS type 11 OEM string (works through the real
+# BIOS/UEFI menus), and --direct boots also put `backpack.selftest` on the kernel command line.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ISO="$ROOT/build/backpack.iso"; DISK=""; UEFI=0; HEADLESS=0; TOUCH=0; DIRECT=0
@@ -24,6 +27,7 @@ while [ $# -gt 0 ]; do
   esac; shift
 done
 [ -f "$ISO" ] || { echo "missing ISO: $ISO" >&2; exit 2; }
+ISO="$(cd "$(dirname "$ISO")" && pwd)/$(basename "$ISO")"   # absolute (build/direct/source compares it)
 [ -z "$DISK" ] || [ -f "$DISK" ] || { echo "missing disk: $DISK" >&2; exit 2; }
 if [ -z "$TAG" ]; then
   TAG=bios; [ $UEFI = 1 ] && TAG=uefi
@@ -37,7 +41,8 @@ SER="$B/qemu-serial.sock"; rm -f "$SER"
 # serial port: unix socket (drive it with scripts/qemu-serial.sh) + logfile that the marker check reads
 Q=(qemu-system-x86_64 -m 3G -smp 2 -nic user,model=virtio-net-pci
    -chardev "socket,id=ser0,path=$SER,server=on,wait=off,logfile=$LOG" -serial chardev:ser0
-   -monitor "unix:$MON,server,nowait" -qmp "unix:$B/qemu-qmp.sock,server,nowait" -no-reboot)
+   -monitor "unix:$MON,server,nowait" -qmp "unix:$B/qemu-qmp.sock,server,nowait" -no-reboot
+   -smbios "type=11,value=io.systemd.credential:backpack.selftest=1")
 if [ -w /dev/kvm ]; then Q+=(-enable-kvm -cpu host); else Q+=(-cpu max); echo "warn: no KVM, using TCG (slow)"; fi
 # headless still needs a display backend for monitor input injection (sendkey/mouse_move): loopback VNC
 [ $HEADLESS = 1 ] && Q+=(-display "vnc=127.0.0.1:${QEMU_VNC_DISPLAY:-9},to=99") || Q+=(-display gtk)
@@ -60,14 +65,18 @@ else
   Q+=(-drive "file=$ISO,media=cdrom,readonly=on" -boot d)
 fi
 if [ $DIRECT = 1 ]; then
-  if [ ! -f "$B/direct/vmlinuz" ] || [ "$ISO" -nt "$B/direct/vmlinuz" ]; then
+  # re-extract when the ISO is newer or a different ISO (e.g. the other EDITION) is booted
+  if [ ! -f "$B/direct/vmlinuz" ] || [ "$ISO" -nt "$B/direct/vmlinuz" ] ||
+     [ "$(cat "$B/direct/source" 2>/dev/null)" != "$ISO" ]; then
+    rm -f "$B/direct/source"
     xorriso -osirrox on -indev "$ISO" -extract /live/vmlinuz "$B/direct/vmlinuz" \
             -extract /live/initrd.img "$B/direct/initrd.img" >/dev/null 2>&1
+    echo "$ISO" > "$B/direct/source"
   fi
   BASE_APPEND="$(sed -n 's/^LB_BOOTAPPEND_LIVE="\(.*\)"$/\1/p' "$ROOT/live/config/binary" 2>/dev/null || true)"
   [ -n "$BASE_APPEND" ] || BASE_APPEND="boot=live components quiet splash hostname=backpack username=user user-default-groups=audio,cdrom,dip,floppy,video,plugdev,netdev,sudo,wireshark persistence"
   [ $CONSOLE = 1 ] && APPEND="$APPEND console=tty0 console=ttyS0,115200"   # getty on the serial socket
-  Q+=(-kernel "$B/direct/vmlinuz" -initrd "$B/direct/initrd.img" -append "$BASE_APPEND $APPEND")
+  Q+=(-kernel "$B/direct/vmlinuz" -initrd "$B/direct/initrd.img" -append "$BASE_APPEND backpack.selftest $APPEND")
 fi
 
 mon() { echo "$1" | socat - "UNIX-CONNECT:$MON" >/dev/null 2>&1 || true; }
