@@ -31,7 +31,7 @@ Sheet {
             columns: 2; columnSpacing: Theme.space4; rowSpacing: Theme.space1
             Repeater {
                 model: sec.facts.length * 2
-                Text {
+                Text { textFormat: Text.PlainText
                     required property int index
                     readonly property bool isLabel: index % 2 === 0
                     text: sec.facts[Math.floor(index / 2)][isLabel ? 0 : 1]

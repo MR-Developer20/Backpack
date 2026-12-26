@@ -1,6 +1,6 @@
 import QtQuick
 
-// Line + area graph of the last N percentage samples (0-100), newest on the right.
+// Line graph of the last N percentage samples (0-100), newest on the right.
 Chamfer {
     id: graph
     property var samples: []
@@ -24,7 +24,7 @@ Chamfer {
             ctx.reset()
             ctx.strokeStyle = Theme.border; ctx.lineWidth = 1
             for (var g = 0; g <= 4; g++) {        // 0/25/50/75/100% gridlines
-                var gy = Math.round(h - g * h / 4) + 0.5
+                var gy = Math.min(Math.round(h - g * h / 4), h - 1) + 0.5
                 ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke()
             }
             var s = graph.samples, n = s.length
@@ -39,6 +39,6 @@ Chamfer {
         }
     }
     // axis facts in micro
-    Text { font.family: Theme.fontSans; anchors { right: parent.right; top: parent.top; margins: Theme.space3 } text: "100%"; color: Theme.muted; font.pixelSize: Theme.microFont; font.weight: Font.Medium; font.letterSpacing: Theme.microFont * 0.16 }
-    Text { font.family: Theme.fontSans; anchors { right: parent.right; bottom: parent.bottom; margins: Theme.space3 } text: "60 S"; color: Theme.muted; font.pixelSize: Theme.microFont; font.weight: Font.Medium; font.letterSpacing: Theme.microFont * 0.16 }
+    Text { textFormat: Text.PlainText; font.family: Theme.fontSans; anchors { right: parent.right; top: parent.top; margins: Theme.space3 } text: "100%"; color: Theme.muted; font.pixelSize: Theme.microFont; font.weight: Font.Medium; font.letterSpacing: Theme.microFont * 0.16 }
+    Text { textFormat: Text.PlainText; font.family: Theme.fontSans; anchors { right: parent.right; bottom: parent.bottom; margins: Theme.space3 } text: "60 S"; color: Theme.muted; font.pixelSize: Theme.microFont; font.weight: Font.Medium; font.letterSpacing: Theme.microFont * 0.16 }
 }

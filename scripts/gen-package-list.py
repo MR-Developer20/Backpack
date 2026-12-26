@@ -11,8 +11,11 @@ import yaml
 
 CATEGORIES = {"discovery", "connectivity", "capture", "wireless", "throughput", "dns-http",
               "disks", "recovery", "files", "transfer", "extra"}
-ARG_TYPES = {"string", "int", "flag", "choice", "interface"}
+ARG_TYPES = {"string", "int", "flag", "choice", "interface", "fixed"}
 INTERFACE_KINDS = {"any", "wifi", "monitor", "wired"}
+TOOL_KEYS = {"id", "name", "description", "category", "packages", "source", "gui", "optional", "commands"}
+COMMAND_KEYS = {"label", "cmd", "args", "needs_root", "tty"}
+ARG_KEYS = {"name", "type", "default", "required", "flag", "options", "sep", "label", "kind"}
 ID_RE = re.compile(r"^[a-z0-9-]+$")
 EDITIONS = ("normal", "extras")
 EXTRA_CATEGORIES = {"extra"}   # only in the extras edition
@@ -23,7 +26,22 @@ def fail(msg):
     sys.exit(1)
 
 
+def check_mapping(what, value, keys):
+    """A mapping with only known keys: a misspelled `requird: true` would otherwise do nothing."""
+    if not isinstance(value, dict):
+        fail(f"{what} must be a mapping, not {value!r}")
+    unknown = sorted(str(k) for k in set(value) - keys)
+    if unknown:
+        fail(f"{what}: unknown key {', '.join(unknown)}")
+
+
+def is_word(value):
+    return isinstance(value, str) and value.split() == [value]
+
+
 def validate(doc):
+    if not isinstance(doc, dict):
+        fail("the file must be a mapping with version and tools")
     if doc.get("version") != 1:
         fail("version must be 1")
     tools = doc.get("tools")
@@ -31,21 +49,28 @@ def validate(doc):
         fail("tools must be a non-empty list")
     seen = set()
     for t in tools:
+        if not isinstance(t, dict):
+            fail(f"tool must be a mapping, not {t!r}")
         tid = t.get("id")
-        if not tid or not ID_RE.match(tid):
+        if not isinstance(tid, str) or not ID_RE.match(tid):
             fail(f"bad id {tid!r}")
         if tid in seen:
             fail(f"duplicate id {tid}")
         seen.add(tid)
+        check_mapping(tid, t, TOOL_KEYS)
         for k in ("name", "description", "category", "packages", "commands"):
             if k not in t:
                 fail(f"{tid}: missing {k}")
+        for k in ("name", "description", "category"):
+            if not isinstance(t[k], str) or not t[k].strip():
+                fail(f"{tid}: {k} must be a non-empty string")
         if t["category"] not in CATEGORIES:
             fail(f"{tid}: bad category {t['category']}")
-        if not isinstance(t["packages"], list) or not all(isinstance(p, str) for p in t["packages"]):
-            fail(f"{tid}: packages must be a list of strings")
+        if not isinstance(t["packages"], list) or not all(is_word(p) for p in t["packages"]):
+            fail(f"{tid}: packages must be a list of package names")
         src = t.get("source")
         if src is not None:
+            check_mapping(f"{tid}: source", src, {"type", "url", "sha256", "apt_repo", "apt_key_url", "apt_key_sha256"})
             if src.get("type") != "upstream":
                 fail(f"{tid}: source.type must be upstream")
             if "url" in src and "sha256" not in src:
@@ -61,23 +86,43 @@ def validate(doc):
         if not isinstance(t["commands"], list) or not t["commands"]:
             fail(f"{tid}: commands must be a non-empty list")
         for c in t["commands"]:
+            check_mapping(f"{tid}: command", c, COMMAND_KEYS)
             for k in ("label", "cmd", "args", "needs_root"):
                 if k not in c:
                     fail(f"{tid}: command missing {k}")
+            if not isinstance(c["label"], str) or not c["label"].strip():
+                fail(f"{tid}: command label must be a non-empty string")
+            if not is_word(c["cmd"]):
+                fail(f"{tid}/{c['label']}: cmd must be one program name or path")
             if not isinstance(c["needs_root"], bool) or not isinstance(c.get("tty", False), bool):
                 fail(f"{tid}/{c['label']}: needs_root and tty must be bools")
             if not isinstance(c["args"], list):
                 fail(f"{tid}/{c['label']}: args must be a list")
+            names = set()
             for a in c["args"]:
-                if "name" not in a or a.get("type") not in ARG_TYPES:
+                check_mapping(f"{tid}/{c['label']}: arg", a, ARG_KEYS)
+                if not is_word(a.get("name")) or a.get("type") not in ARG_TYPES:
                     fail(f"{tid}/{c['label']}: bad arg {a}")
+                if a["name"] in names:   # the form keeps one value per name
+                    fail(f"{tid}/{c['label']}: duplicate arg name {a['name']}")
+                names.add(a["name"])
+                if not isinstance(a.get("required", False), bool):
+                    fail(f"{tid}/{c['label']}: arg {a['name']} required must be a bool")
+                if not isinstance(a.get("flag", ""), str):
+                    fail(f"{tid}/{c['label']}: arg {a['name']} flag must be a string")
+                if not isinstance(a.get("options", []), list):
+                    fail(f"{tid}/{c['label']}: arg {a['name']} options must be a list")
+                if a["type"] in ("string", "interface") and not isinstance(a.get("default", ""), str):
+                    fail(f"{tid}/{c['label']}: arg {a['name']} default must be a string")
+                if a["type"] == "fixed" and not is_word(a.get("default")):
+                    fail(f"{tid}/{c['label']}: fixed arg {a['name']} needs the word to emit as its default")
                 if a["type"] == "choice" and not a.get("options"):
                     fail(f"{tid}/{c['label']}: choice arg {a['name']} needs options")
                 if a["type"] == "choice" and a.get("default") not in a["options"]:
                     fail(f"{tid}/{c['label']}: choice arg {a['name']} default not in options")
                 if a["type"] == "flag" and (not a.get("flag") or not isinstance(a.get("default", False), bool)):
                     fail(f"{tid}/{c['label']}: flag arg {a['name']} needs a flag and a bool default")
-                if a["type"] == "int" and not isinstance(a.get("default", 0), int):
+                if a["type"] == "int" and type(a.get("default", 0)) is not int:   # a bool is an int too
                     fail(f"{tid}/{c['label']}: int arg {a['name']} default must be an int")
                 if a["type"] == "interface" and a.get("kind", "any") not in INTERFACE_KINDS:
                     fail(f"{tid}/{c['label']}: interface arg {a['name']} kind must be one of {sorted(INTERFACE_KINDS)}")

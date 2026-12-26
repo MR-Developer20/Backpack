@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fail the build when a tool of the manifest is not in the image (its package was renamed or split).
+set -e
+sh /usr/local/lib/backpack/check-tools.sh /etc/backpack/tools.yaml

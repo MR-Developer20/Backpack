@@ -15,7 +15,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QTimer, QUrl, Slot
+from PySide6.QtCore import Property, QObject, QProcess, QTimer, QUrl, Signal, Slot
 from PySide6.QtQml import QQmlComponent
 
 from .runner import SPLIT_APP_ID, TERM_APP_ID
@@ -23,11 +23,10 @@ from .runner import SPLIT_APP_ID, TERM_APP_ID
 # Backpack's own terminals are not framed: the Terminal button's is fullscreen (sway.config), the
 # Split button's tiles beside the launcher
 UNFRAMED_APP_IDS = {TERM_APP_ID, SPLIT_APP_ID}
-# apps that open at their own size instead of maximized (a fixed-size game)
-OWN_SIZE_APPS = {"ltris"}
 # the launcher's window (its bars share its app_id), marked so strays can be moved next to it
 LAUNCHER = '[app_id="^backpack-touch$" title="^Backpack Live$"]'
 LAUNCHER_MARK = "_bp_launcher"
+SWAY_MIN_H = 60   # sway's MIN_SANE_H for a tiled container
 DEBUG = bool(os.environ.get("BACKPACK_WINDOWS_DEBUG"))
 
 
@@ -100,8 +99,11 @@ def split_rect(ws, side):
 
 
 def own_size_rect(ws, natural, bar_h):
-    """The app at its own size (plus the bar), at most 90% of the workspace, centred."""
+    """The app at its own size (plus the bar), at most 90% of the workspace, centred; 60% of the
+    workspace when sway never learned that size (LTris and other SDL programs report 1x1)."""
     nw, nh = natural
+    if nw <= 1 or nh <= 1:
+        nw, nh = int(ws["width"] * 0.6), int(ws["height"] * 0.6)
     w = min(max(nw, 320), int(ws["width"] * 0.9))
     h = min(max(nh, 200) + bar_h, int(ws["height"] * 0.9))
     return (ws["x"] + (ws["width"] - w) // 2, ws["y"] + (ws["height"] - h) // 2, w, h)
@@ -123,18 +125,20 @@ def choose_split(state, others):
 
 
 class Frame:
-    def __init__(self, app_con, pid, natural, own_size):
+    def __init__(self, app_con, pid, natural):
         self.app = app_con         # the app's container id
         self.pid = pid
         self.natural = natural     # (w, h) the app asked for
-        self.state = "own" if own_size else "max"   # "max" | "own" | "a" | "b"
+        self.state = "max"         # "max" | "own" | "a" | "b"
         self.bar = None            # WindowBar.qml window
         self.bar_con = None        # its sway container id
         self.frame_con = None      # the floating container holding both
+        self.dialogs = []          # container ids of the app's other windows
 
 
 class Windows(QObject):
     """Frames app windows; the bars call back through the context property `windows`."""
+    behindChanged = Signal()
 
     def __init__(self, engine, parent=None):
         super().__init__(parent)
@@ -146,6 +150,14 @@ class Windows(QObject):
         self._buf = b""
         self._proc = None
         self._deco = 5             # sway's title strip above the bar, measured once a bar is framed
+        self._full = False         # the launcher is fullscreen, i.e. in front of the frames
+        self._behind = ""          # title of the app window it then hides
+
+    def watch(self, window):
+        """The launcher is tiled, so its size follows the workspace, which the on-screen keyboard shrinks
+        without an IPC event: fit the frames again whenever it changes."""
+        t = QTimer(self); t.setSingleShot(True); t.setInterval(150); t.timeout.connect(self._apply_all)
+        window.heightChanged.connect(lambda *_: t.start())
 
     def start(self):
         if not os.environ.get("SWAYSOCK"):
@@ -176,6 +188,9 @@ class Windows(QObject):
             QTimer.singleShot(300, self._apply_all)
             return
         cid = con.get("id")
+        if con.get("name") == "Backpack Live" and con.get("app_id") == "backpack-touch":
+            self._full = bool(con.get("fullscreen_mode"))
+            self._update_behind()
         if change == "new":
             self._new(con)
         elif change == "close":
@@ -184,6 +199,8 @@ class Windows(QObject):
             for f in self._frames.values():
                 if f.bar is not None:
                     f.bar.setProperty("active", f.app == cid or f.bar_con == cid)
+                if cid in (f.app, f.bar_con):
+                    self._raise_dialogs(f)
         elif change == "title" and cid in self._frames and self._frames[cid].bar is not None:
             self._frames[cid].bar.setProperty("appTitle", con.get("name") or "")
 
@@ -216,7 +233,9 @@ class Windows(QObject):
         if con.get("app_id") in UNFRAMED_APP_IDS:
             return
         geo = con.get("geometry") or {}
-        if pid and any(f.pid == pid for f in self._frames.values()):
+        owner = next((f for f in self._frames.values() if pid and f.pid == pid), None)
+        if owner is not None:
+            owner.dialogs.append(cid)
             # another window of a framed app: a dialog; float it centred over its app at its own size,
             # or at 60% of the screen when it opened inside the frame (its size is then the frame's)
             ws = self._workspace() or {"width": 1280, "height": 800}
@@ -227,7 +246,7 @@ class Windows(QObject):
             swaymsg(place)
             QTimer.singleShot(400, lambda: swaymsg(place))   # again once it has drawn at its first size
             return
-        f = Frame(cid, pid, (geo.get("width", 0), geo.get("height", 0)), app_key(con) in OWN_SIZE_APPS)
+        f = Frame(cid, pid, (geo.get("width", 0), geo.get("height", 0)))
         self._frames[cid] = f
         # float it at once where the frame will be, so it never flashes up tiled beside the launcher
         ws = self._workspace()
@@ -288,10 +307,43 @@ class Windows(QObject):
             if self._pending is f:   # it closed before sway showed its bar: frame the next app
                 self._pending = None
                 self._next_bar()
+            self._update_behind()
+            QTimer.singleShot(500, lambda: self._adopt(f.pid))
+            if not self._frames and f'"app_id": "{TERM_APP_ID}"' in json.dumps(sway_get("get_tree")):
+                # sway ends the Terminal button's fullscreen when an app opens over it (`wireshark &`)
+                swaymsg(f'[app_id="^{TERM_APP_ID}$"] fullscreen enable')
             return
         for f in list(self._frames.values()):
-            if f.bar_con == cid:   # its bar went away on its own: leave the app as it is
+            if cid in f.dialogs:
+                f.dialogs.remove(cid)
+            if f.bar_con == cid:   # Super+Shift+q while the bar had focus: it means the app
                 f.bar, f.bar_con = None, None
+                self.close(f)
+
+    def _raise_dialogs(self, f):
+        """Focusing a frame puts it on top of the app's own dialogs, a modal one included (the app then
+        looks frozen). Floating a dialog again puts it back on top without taking the focus."""
+        tree = sway_get("get_tree") if f.dialogs else None
+        ws = self._workspace_of(f.app) if tree else None
+        for d in f.dialogs if ws else []:
+            node = find_node(tree, d)
+            if node is not None:
+                r = node["rect"]
+                swaymsg(f"[con_id={d}] floating disable, floating enable, resize set width {r['width']} px "
+                        f"height {r['height']} px, move position {r['x'] - ws['x']} {r['y'] - ws['y']}")
+
+    def _adopt(self, pid):
+        """An app's framed window closed (a splash, the first of two windows) but another one is still
+        open, floated as a dialog: frame that one."""
+        if not pid or any(f.pid == pid for f in self._frames.values()):
+            return
+        todo = [sway_get("get_tree") or {}]
+        while todo:
+            node = todo.pop(0)
+            if node.get("pid") == pid and node.get("type") in ("con", "floating_con"):
+                self._new(dict(node, type="con"))
+                return
+            todo += node.get("nodes", []) + node.get("floating_nodes", [])
 
     def _workspace(self):
         for ws in sway_get("get_workspaces") or []:
@@ -304,7 +356,8 @@ class Windows(QObject):
         return node.get("name") or app_key(node)
 
     def _bar_h(self, f):
-        return (int(f.bar.property("contentH")) if f.bar is not None else 64) + self._deco
+        h = (int(f.bar.property("contentH")) if f.bar is not None else 64) + self._deco
+        return max(h, SWAY_MIN_H)   # sway refuses a smaller height and leaves the bar at half the frame
 
     def _rect(self, f, ws):
         if f.state in ("a", "b"):
@@ -313,10 +366,21 @@ class Windows(QObject):
             return own_size_rect(ws, f.natural, self._bar_h(f))
         return ws["x"], ws["y"], ws["width"], ws["height"]
 
+    def _workspace_of(self, con_id):
+        """The rect of the workspace that holds con_id (not the focused one: there can be two monitors)."""
+        tree = sway_get("get_tree") or {}
+        for a in find_ancestors(tree, con_id):
+            node = find_node(tree, a) or {}
+            if node.get("type") == "workspace":
+                return node["rect"]
+        return None
+
     def _apply(self, f, ws=None):
-        ws = ws or self._workspace()
-        if not ws or f.frame_con is None or f.bar is None or f.bar_con is None:
-            return   # not framed yet, or its bar went away (then the app is left as it is)
+        if f.frame_con is None or f.bar is None or f.bar_con is None:
+            return   # not framed yet, or its bar went away
+        ws = ws or self._workspace_of(f.frame_con)
+        if not ws:
+            return
         x, y, w, h = self._rect(f, ws)
         swaymsg(f"[con_id={f.frame_con}] resize set width {w} px height {h} px",
                 f"[con_id={f.frame_con}] move position {x - ws['x']} {y - ws['y']}",
@@ -327,9 +391,45 @@ class Windows(QObject):
         f.bar.setProperty("asking", False)
 
     def _apply_all(self):
-        ws = self._workspace()
-        for f in self._frames.values():
-            self._apply(f, ws)
+        for f in list(self._frames.values()):
+            self._apply(f)
+
+    # the launcher in front of the apps (the Stream Deck works it while an app window is open)
+
+    def covered(self):
+        """Does an app window hide the launcher? (Split frames leave half of it in view.)"""
+        return not self._full and any(f.state in ("max", "own") for f in self._frames.values())
+
+    def raised(self):
+        return self._full and bool(self._frames)
+
+    def raiseLauncher(self):
+        """Sway draws floating windows above tiled ones: only fullscreen puts the launcher in front."""
+        self._full = True
+        self._update_behind()
+        swaymsg(f"{LAUNCHER} focus", f"{LAUNCHER} fullscreen enable")
+
+    def _update_behind(self):
+        title = ""
+        if self.raised():
+            f = list(self._frames.values())[-1]
+            title = (f.bar.property("appTitle") if f.bar is not None else "") or "app"
+        if title != self._behind:
+            self._behind = title
+            self.behindChanged.emit()
+
+    @Property(str, notify=behindChanged)
+    def behind(self):
+        """The app window hidden behind the launcher ("" = none): Main.qml offers the way back to it."""
+        return self._behind
+
+    @Slot()
+    def showApps(self):
+        self._full = False
+        swaymsg(f"{LAUNCHER} fullscreen disable")
+        if self._frames:
+            swaymsg(f"[con_id={list(self._frames)[-1]}] focus")
+        self._update_behind()
 
     # the bar's buttons
 
@@ -340,8 +440,7 @@ class Windows(QObject):
         return next((f for f in self._frames.values() if f.bar is bar), None)
 
     def toggle_maximize(self, f):
-        f.state = "own" if f.state == "max" else "max"
-        self._apply(f)
+        self.place(f, "own" if f.state == "max" else "max")
 
     def split(self, f):
         side = choose_split(f.state, [g.state for g in self._frames.values() if g is not f])
@@ -349,6 +448,7 @@ class Windows(QObject):
             ws = self._workspace()
             f.bar.setProperty("portrait", bool(ws) and ws["height"] > ws["width"])
             f.bar.setProperty("asking", not f.bar.property("asking"))
+            swaymsg(f"[con_id={f.app}] focus")
             return
         self.place(f, side)
 

@@ -179,7 +179,7 @@ class Frames(unittest.TestCase):
             p.stop()
 
     def test_frame_closing_while_its_bar_is_pending_frames_the_next(self):
-        a, b = W.Frame(1, 100, (0, 0), False), W.Frame(2, 200, (0, 0), False)
+        a, b = W.Frame(1, 100, (0, 0)), W.Frame(2, 200, (0, 0))
         self.w._frames = {1: a, 2: b}
         self.w._queue = [a, b]
         self.w._next_bar()
@@ -189,15 +189,51 @@ class Frames(unittest.TestCase):
         self.assertIsNotNone(b.bar)
         b.bar.show.assert_called_once()
 
-    def test_apply_skips_a_frame_whose_bar_went_away(self):
-        f = W.Frame(1, 100, (0, 0), False)
+    def test_closing_the_bar_closes_the_app(self):
+        f = W.Frame(1, 100, (0, 0))
         f.frame_con, f.bar_con, f.bar = 10, 11, mock.MagicMock()
         self.w._frames = {1: f}
         self.w._closed(11)   # the bar's own window closed
         self.assertIsNone(f.bar)
         self.w._apply(f, {"x": 0, "y": 0, "width": 1280, "height": 800})
-        self.w._apply_all()
-        self.sway.assert_not_called()
+        self.w._apply_all()   # nothing to place without a bar
+        self.sway.assert_called_once_with("[con_id=1] kill")
+
+    def test_a_second_window_is_framed_once_the_first_closed(self):
+        f = W.Frame(1, 100, (0, 0))
+        self.w._frames = {1: f}
+        second = {"id": 5, "pid": 100, "type": "con", "app_id": "app", "geometry": {"width": 300, "height": 200}}
+        self.w._new(second)
+        self.assertEqual(f.dialogs, [5])
+        self.w._closed(1)
+        with mock.patch.object(W, "sway_get", return_value={"id": 0, "floating_nodes": [dict(second, type="floating_con")]}):
+            with mock.patch.object(self.w, "_workspace", return_value={"x": 0, "y": 0, "width": 1280, "height": 800}):
+                self.w._adopt(100)
+        self.assertIn(5, self.w._frames)
+
+    def test_bar_is_never_lower_than_sway_allows(self):
+        f = W.Frame(1, 100, (0, 0))
+        f.bar = mock.MagicMock()
+        f.bar.property.return_value = 40   # a small UI size
+        self.assertGreaterEqual(self.w._bar_h(f), 60)
+
+    def test_own_size_falls_back_when_the_app_reported_none(self):
+        ws = {"x": 0, "y": 0, "width": 1000, "height": 500}
+        self.assertEqual(W.own_size_rect(ws, (1, 1), 60), (200, 70, 600, 360))
+
+    def test_launcher_raised_over_an_app_and_back(self):
+        f = W.Frame(1, 100, (0, 0))
+        f.bar = mock.MagicMock()
+        f.bar.property.return_value = "Zenmap"
+        self.w._frames = {1: f}
+        self.assertTrue(self.w.covered())
+        self.w.raiseLauncher()
+        self.assertFalse(self.w.covered())
+        self.assertEqual(self.w.behind, "Zenmap")
+        self.w.showApps()
+        self.assertEqual(self.w.behind, "")
+        f.state = "a"   # split: half of the launcher is in view
+        self.assertFalse(self.w.covered())
 
 
 if __name__ == "__main__":

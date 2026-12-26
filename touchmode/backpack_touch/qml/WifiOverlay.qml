@@ -23,19 +23,23 @@ Sheet {
     readonly property var networks: wifi ? wifi.networks : []
     readonly property string device: wifi ? wifi.device : ""
     // nmcli cannot build an 802.1X profile from the connect command: Connect is disabled and says why
-    readonly property bool enterprise: selectedSecurity.indexOf("802.1X") >= 0
+    // (a saved profile, made in nmtui, does connect)
+    readonly property bool is8021x: selectedSecurity.indexOf("802.1X") >= 0
+    readonly property bool enterprise: is8021x && !selectedKnown
+    readonly property bool connecting: busy && status.indexOf("Connecting") === 0
     // an SSID as the shell would need it, for the command lines under the buttons
-    function select(n) { selectedSsid = n.ssid; selectedSecured = n.secured; selectedSecurity = n.security; pw.text = "" }
+    function select(n) { if (n.ssid !== selectedSsid) lastMessage = ""; selectedSsid = n.ssid; selectedSecured = n.secured; selectedSecurity = n.security; pw.text = "" }
     // nothing carries over to the next time the sheet opens: no selection, no password (it may have
     // been shown in clear), no old message
     function reset() { selectedSsid = ""; selectedSecured = false; selectedSecurity = ""; pw.text = ""; showPw = false; lastMessage = "" }
     function quoted(s) { return /^[A-Za-z0-9_.:@-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'" }
     title: "Wi-Fi"
-    facts: overlay.busy ? "SCANNING" : (overlay.status.indexOf("Connected") === 0 ? "CONNECTED" : (overlay.hasDevice ? "NOT CONNECTED" : "NO ADAPTER"))
+    facts: overlay.connecting ? "CONNECTING" : overlay.busy ? "SCANNING" : (overlay.status.indexOf("Connected") === 0 ? "CONNECTED" : (overlay.hasDevice ? "NOT CONNECTED" : "NO ADAPTER"))
     sheetWidth: Theme.s(760)
 
     // The sheet is created hidden at startup, often before NetworkManager has the adapter up,
     // so scan each time it is opened rather than once at creation.
+    onHeightChanged: if (pw.activeFocus) reveal(pw.parent)
     onVisibleChanged: if (visible) wifi.scan(); else reset()
     Connections {
         target: wifi
@@ -51,7 +55,7 @@ Sheet {
         }
     }
 
-    Text {
+    Text { textFormat: Text.PlainText
         Layout.fillWidth: true
         text: overlay.status
         color: overlay.status.indexOf("Connected") === 0 ? Theme.accent : Theme.muted
@@ -77,6 +81,7 @@ Sheet {
             activeFocusOnTab: true   // keyboard / Stream Deck: Space or Enter selects the network
             Keys.onSpacePressed: overlay.select(row.modelData)
             Keys.onReturnPressed: overlay.select(row.modelData)
+            Keys.onEnterPressed: overlay.select(row.modelData)
             Chamfer {   // focus ring
                 visible: row.activeFocus
                 anchors.fill: parent; anchors.margins: -Theme.s(4)   // 2px outside
@@ -92,24 +97,24 @@ Sheet {
             }
             RowLayout {
                 anchors.fill: parent; anchors.margins: Theme.space3; spacing: Theme.space3
-                Text {   // signal strength in words (micro), as the design asks outside the top bar
+                Text { textFormat: Text.PlainText   // signal strength in words (micro), as the design asks outside the top bar
                     text: row.modelData.signal + "%"; color: row.modelData.signal >= 50 ? Theme.accent : Theme.muted
                     font.family: Theme.fontSans; font.pixelSize: Theme.microFont; font.weight: Font.Medium; font.letterSpacing: Theme.microFont * 0.16
                     Layout.preferredWidth: Theme.s(44); horizontalAlignment: Text.AlignRight
                 }
-                Text { text: row.modelData.ssid; color: Theme.text; font.family: Theme.fontSans; font.pixelSize: Theme.fontSize; Layout.fillWidth: true; elide: Text.ElideRight }
-                Text {
+                Text { textFormat: Text.PlainText; text: row.modelData.ssid; color: Theme.text; font.family: Theme.fontSans; font.pixelSize: Theme.fontSize; Layout.fillWidth: true; elide: Text.ElideRight }
+                Text { textFormat: Text.PlainText
                     visible: !!row.modelData.known && !row.modelData.inUse
                     text: "SAVED"; color: Theme.muted
                     font.family: Theme.fontSans; font.pixelSize: Theme.microFont; font.weight: Font.Medium; font.letterSpacing: Theme.microFont * 0.16
                 }
-                Text {
+                Text { textFormat: Text.PlainText
                     visible: row.modelData.inUse
                     text: "CONNECTED"; color: Theme.accent
                     font.family: Theme.fontSans; font.pixelSize: Theme.microFont; font.weight: Font.Medium; font.letterSpacing: Theme.microFont * 0.16
                 }
-                Text {   // the security in words, never a lock glyph
-                    text: row.modelData.secured ? row.modelData.security : "OPEN"; color: Theme.muted
+                Text { textFormat: Text.PlainText   // the security in words, never a lock glyph
+                    text: row.modelData.security; color: Theme.muted
                     font.family: Theme.fontSans; font.pixelSize: Theme.microFont; font.weight: Font.Medium; font.letterSpacing: Theme.microFont * 0.16
                     font.capitalization: Font.AllUppercase
                 }
@@ -119,7 +124,7 @@ Sheet {
                 onClicked: overlay.select(row.modelData)
             }
         }
-        Text {
+        Text { textFormat: Text.PlainText
             anchors.centerIn: parent
             visible: list.count === 0
             text: overlay.busy ? "Scanning for networks…" : (overlay.hasDevice ? "No networks found" : "No Wi-Fi adapter detected")
@@ -135,7 +140,7 @@ Sheet {
         Layout.fillWidth: true
         spacing: Theme.space2
         visible: overlay.selectedSsid !== ""
-        Text {
+        Text { textFormat: Text.PlainText
             Layout.fillWidth: true
             text: overlay.selectedSsid; color: Theme.text; elide: Text.ElideRight
             font.family: Theme.fontSans; font.pixelSize: Theme.fontSize; font.bold: true
@@ -143,7 +148,7 @@ Sheet {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.gap
-            visible: overlay.selectedSecured && !overlay.enterprise
+            visible: overlay.selectedSecured && !overlay.is8021x
             Chamfer {
                 Layout.fillWidth: true; Layout.minimumWidth: Theme.s(120); Layout.preferredHeight: Theme.touch
                 cut: Theme.cutSm; color: Theme.panelAlt
@@ -157,9 +162,9 @@ Sheet {
                     echoMode: overlay.showPw ? TextInput.Normal : TextInput.Password
                     verticalAlignment: TextInput.AlignVCenter
                     clip: true
-                    onActiveFocusChanged: if (activeFocus) system.fieldFocused()   // the on-screen keyboard only for a finger or pen
+                    onActiveFocusChanged: if (activeFocus) { overlay.reveal(pw.parent); system.fieldFocused() }   // the on-screen keyboard only for a finger or pen
                     onAccepted: if (connectButton.enabled) connectButton.clicked()
-                    Text {
+                    Text { textFormat: Text.PlainText
                         visible: !pw.text && !pw.activeFocus
                         text: overlay.selectedKnown ? "saved password" : "password"
                         color: Theme.muted; font.family: Theme.fontMono; font.pixelSize: Theme.fontSize
@@ -199,7 +204,7 @@ Sheet {
             }
         }
     }
-    Text {
+    Text { textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: overlay.lastMessage !== "" || overlay.enterprise
         text: overlay.enterprise ? "Enterprise (802.1X) networks need a profile made in the terminal: nmtui" : overlay.lastMessage; color: Theme.warn
@@ -216,7 +221,7 @@ Sheet {
             visible: overlay.status.indexOf("Connected") === 0; onClicked: wifi.disconnect()
         }
         TouchButton {
-            text: overlay.busy ? "Scanning…" : "Rescan"; command: "nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan yes"
+            text: overlay.busy && !overlay.connecting ? "Scanning…" : "Rescan"; command: "nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan yes"
             // the whole line when it fits; elided so the row never runs past the sheet when Disconnect shows
             // measured from the sheet, not from this row: a row of buttons is as wide as they want, so a
             // command line sized from the row's own width pushed Close past the sheet's right edge

@@ -1,6 +1,7 @@
 """Run manifest commands and stream their output to QML; session controls (split, keyboard, Wi-Fi)."""
 import codecs
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -16,6 +17,21 @@ KEYBOARD_PROC = "wvkbd-mobintl"
 
 
 STOP_GRACE_MS = 1500   # Stop: SIGTERM to the tool's process group, SIGKILL if it is still there after this
+
+
+def _pid_file(pid):
+    """Names the running tool for bin/backpack-touch, which stops it when the launcher dies without
+    quitting (sway gone, a crash): the tool leads its own session, so nothing else would. 0 = none."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    path = os.path.join(base, "backpack-tool.pid")
+    try:
+        if pid:
+            with open(path, "w") as f:
+                f.write(f"{pid}\n")
+        else:
+            os.remove(path)
+    except OSError:
+        pass
 
 
 def _proc_table():
@@ -54,6 +70,25 @@ def _kill_targets(pid):
     return ([f"-{pid}"] if group else [str(pid)]) + out
 
 
+_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\^_])")   # colours, cursor moves, titles
+_CUT_SHORT = re.compile(r"(?:\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b\n]{0,200}\x1b?)?|\r+)\Z")   # needs the next read to be understood
+
+
+def _pane_text(p, text):
+    """Tool output as the pane can show it: no escape sequences, and a line redrawn with a carriage
+    return (rsync --info=progress2, curl) only in its last state. Text starting with \\r replaces the
+    pane's current last line (OutputPane.append)."""
+    text = p.held + text
+    m = _CUT_SHORT.search(text)
+    p.held = m.group() if m else ""
+    text = _ANSI.sub("", text[:m.start()] if m else text)
+    lines = re.sub(r"\r+\n", "\n", text).split("\n")
+    for i, line in enumerate(lines):
+        if "\r" in line:
+            lines[i] = ("" if i else "\r") + line[line.rindex("\r") + 1:]
+    return "\n".join(lines)
+
+
 class _ToolProc(QProcess):
     """One streamed run: its own UTF-8 decoder (a character can be split across two reads), whether
     it runs through sudo (then only `sudo -n kill` can signal it) and whether Stop was pressed."""
@@ -63,6 +98,7 @@ class _ToolProc(QProcess):
         self.argv = argv
         self.sudo = argv[0] == "sudo"
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.held = ""   # an escape sequence or \\r cut off at the end of a read (_pane_text)
         self.stop_requested = False
         self.escalate = QTimer(self)   # a child: it dies with the process object, never fires late
         self.escalate.setSingleShot(True)
@@ -204,10 +240,11 @@ class Runner(QObject):
         if p.stop_requested:   # Stop was pressed (or a new run replaced it) before it had started
             self._term(p)
         if p is self._proc:
+            _pid_file(int(p.processId()))
             self.runningChanged.emit()
 
     def _read(self, p):
-        text = p.decoder.decode(bytes(p.readAllStandardOutput().data()))
+        text = _pane_text(p, p.decoder.decode(bytes(p.readAllStandardOutput().data())))
         if text and p is self._proc:
             self.output.emit(text)
 
@@ -229,6 +266,7 @@ class Runner(QObject):
         tail = p.decoder.decode(b"", final=True)
         p.escalate.stop()
         if p is self._proc:
+            _pid_file(0)
             if tail:
                 self.output.emit(tail)
             self._proc = None
@@ -545,10 +583,15 @@ class Wifi(QObject):
                     sig = int(signal_)
                 except ValueError:
                     sig = 0
+                sec = "" if sec.strip() == "--" else sec.strip()
                 cur = best.get(ssid)
+                # one row per name: the strongest access point, connected if any of them is
+                used = inuse.strip() == "*" or (cur is not None and cur["inUse"])
                 if cur is None or sig > cur["signal"]:
-                    best[ssid] = {"ssid": ssid, "signal": sig, "security": sec.strip() or "open",
-                                  "secured": bool(sec.strip()) and sec.strip() != "--", "inUse": inuse.strip() == "*"}
+                    # OWE ("Enhanced Open") encrypts without a password
+                    cur = best[ssid] = {"ssid": ssid, "signal": sig, "security": sec or "open",
+                                        "secured": bool(set(sec.split()) - {"OWE", "OWE-TM"})}
+                cur["inUse"] = used
             for n in best.values():
                 n["known"] = n["ssid"] in self._known
             self._networks = sorted(best.values(), key=lambda n: (-int(n["inUse"]), -n["signal"]))
@@ -577,13 +620,14 @@ class Wifi(QObject):
     def connectTo(self, ssid, password, security=""):
         if self._busy:
             return
-        if "802.1X" in security:
+        saved = not password and ssid in self._known
+        if "802.1X" in security and not saved:
             # `nmcli dev wifi connect` cannot build an 802.1X (WPA-Enterprise) profile.
             self.message.emit("Enterprise (802.1X) networks need a profile made in the terminal: nmtui")
             return
         self._set_busy(True)
         self._set_status(f"Connecting to {ssid}…")
-        if not password and ssid in self._known:
+        if saved:
             args = ["con", "up", "id", ssid]   # saved profile: its stored password
         else:
             args = ["dev", "wifi", "connect", ssid]
@@ -603,6 +647,9 @@ class Wifi(QObject):
             return
         def done(code, out):
             self.message.emit("disconnected" if code == 0 else out.strip())
+            if code == 0:
+                self._networks = [dict(n, inUse=False) for n in self._networks]
+                self.networksChanged.emit()
             self.refreshStatus()
         self._run(["dev", "disconnect", self._device], done)
 
@@ -612,7 +659,7 @@ class Wifi(QObject):
             self.message.emit(f"forgot {ssid}" if code == 0 else out.strip())
             if code == 0:
                 self._known.discard(ssid)
-                self._networks = [dict(n, known=False) if n["ssid"] == ssid else n for n in self._networks]
+                self._networks = [dict(n, known=False, inUse=False) if n["ssid"] == ssid else n for n in self._networks]
                 self.networksChanged.emit()
             self.refreshStatus()
         self._run(["con", "delete", "id", ssid], done)

@@ -16,6 +16,9 @@ SCALE_MIN, SCALE_MAX = 0.5, 1.6   # design token ui-scale-max; below 0.75 (ui-sc
 ROTATIONS = [("normal", "Normal"), ("90", "Rotate 90°"), ("180", "Rotate 180°"), ("270", "Rotate 270°")]
 
 
+COPYING = "Copying the system into RAM…"
+
+
 def config_path():
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
     return Path(base) / "backpack" / "gui.json"
@@ -61,13 +64,14 @@ class Settings(QObject):
         super().__init__(parent)
         self._cfg = {}
         try:
-            self._cfg = json.loads(config_path().read_text())
+            cfg = json.loads(config_path().read_text())
+            self._cfg = cfg if isinstance(cfg, dict) else {}   # `null` or a list is valid JSON too
         except (OSError, ValueError):
             pass
         env = os.environ.get("BACKPACK_UI_SCALE")   # test hook
         self._scale = _clamp_scale(env if env else self._cfg.get("uiScale", 1.0))
         self._rotation = self._cfg.get("rotation", "normal")
-        if self._rotation not in dict(ROTATIONS):
+        if not isinstance(self._rotation, str) or self._rotation not in dict(ROTATIONS):
             self._rotation = "normal"
         self._output = sway_output()
         if self._rotation != "normal":   # restore the saved orientation when the session starts
@@ -110,12 +114,13 @@ class Settings(QObject):
         return self._rotation
 
     def _set_rotation(self, v):
-        if v not in dict(ROTATIONS) or v == self._rotation:
+        if v not in dict(ROTATIONS):
             return
-        self._rotation = v
-        self.rotationChanged.emit()
-        self._save("rotation", v)
-        self._apply_rotation()
+        if v != self._rotation:
+            self._rotation = v
+            self.rotationChanged.emit()
+            self._save("rotation", v)
+        self._apply_rotation()   # also for the same value: a sway reload turns the screen back
 
     rotation = Property(str, _get_rotation, _set_rotation, notify=rotationChanged)
 
@@ -189,6 +194,9 @@ class Settings(QObject):
 
     @Slot()
     def refresh(self):
+        """The sheet opens: read the facts again, and drop what an earlier failed copy said."""
+        if not self._ram_busy:
+            self._ram_message = ""
         self._ram = toram.status()
         self.ramChanged.emit()
 
@@ -196,7 +204,7 @@ class Settings(QObject):
     def loadToRam(self):
         if self._ram_busy:
             return
-        self._ram_busy, self._ram_progress, self._ram_message = True, 0, "Copying the system into RAM…"
+        self._ram_busy, self._ram_progress, self._ram_message = True, 0, COPYING
         self.ramChanged.emit()
         p = QProcess(self)
         p.setProcessChannelMode(QProcess.MergedChannels)
@@ -221,7 +229,11 @@ class Settings(QObject):
             self._ram_busy = False
             if code == 0:
                 self._ram_progress = 100
-            self.refresh()
+            elif self._ram_message == COPYING:   # killed (out of memory) or never started: no ERROR line
+                self._ram_message = "The copy stopped before it finished. The system still runs from the USB stick."
+            self._ram = toram.status()
+            self.ramChanged.emit()
+            p.deleteLater()
 
         p.readyReadStandardOutput.connect(_read)
         p.finished.connect(_done)
@@ -237,8 +249,8 @@ class Settings(QObject):
     @Property(str, constant=True)
     def cliCommand(self):
         """Shown under Switch to CLI Mode and executed as shown. backpack-cli-mode (in the
-        backpack-touch deb) is `systemctl isolate multi-user.target && chvt 1`: it stops
-        LightDM and with it this sway session; tty1 has the live user's autologin."""
+        backpack-touch deb) is `chvt 1`, then `systemctl isolate multi-user.target`: tty1 has
+        the live user's autologin; the isolate stops LightDM and with it this sway session."""
         cmd = "backpack-cli-mode"
         return cmd if os.geteuid() == 0 else "sudo -n " + cmd
 

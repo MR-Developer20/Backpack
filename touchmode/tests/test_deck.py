@@ -85,7 +85,7 @@ class Driving(unittest.TestCase):
         cls.deck = D.Deck(tools, cls.runner, cls.system)
         props = dict(manifest=M.Manifest(tools), runner=cls.runner, system=cls.system, wifi=Wifi(), settings=Settings(),
                      deck=cls.deck, sysmon=SysMonitor(), demoTool="", demoWifi=False, demoSettings=False,
-                     demoSection="", demoMonitor=False, demoAsk="", demoWifiSelect="")
+                     demoSection="", demoMonitor=False, demoAsk="", demoWifiSelect="", windows=None)
         cls.props = props   # the context objects must outlive this method
         for k, v in props.items():
             ctx.setContextProperty(k, v)

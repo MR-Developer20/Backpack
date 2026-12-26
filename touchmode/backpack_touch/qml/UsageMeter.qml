@@ -19,13 +19,13 @@ Chamfer {
         property real value
         property color barColor
         spacing: Theme.s(6)
-        Text { font.family: Theme.fontSans; text: label; color: Theme.muted; font.pixelSize: Theme.labelFont; font.bold: true; font.letterSpacing: Theme.labelFont * 0.14; Layout.preferredWidth: Theme.s(40) }
+        Text { textFormat: Text.PlainText; font.family: Theme.fontSans; text: label; color: Theme.muted; font.pixelSize: Theme.labelFont; font.bold: true; font.letterSpacing: Theme.labelFont * 0.14; Layout.preferredWidth: Theme.s(40) }
         Rectangle {
             Layout.fillWidth: true; Layout.preferredHeight: Theme.s(6)
             color: Theme.bg
             Rectangle { width: parent.width * Math.min(1, value / 100); height: parent.height; color: barColor }
         }
-        Text { font.family: Theme.fontSans
+        Text { textFormat: Text.PlainText; font.family: Theme.fontSans
             visible: !meter.compact
             text: Math.round(value) + "%"; color: Theme.text
             font.pixelSize: Theme.microFont; font.weight: Font.Medium; font.letterSpacing: Theme.microFont * 0.16
@@ -45,6 +45,7 @@ Chamfer {
     activeFocusOnTab: true
     Keys.onSpacePressed: meter.tapped()
     Keys.onReturnPressed: meter.tapped()
+    Keys.onEnterPressed: meter.tapped()
     Chamfer {   // focus ring
         visible: meter.activeFocus
         anchors.fill: parent; anchors.margins: -Theme.s(4)

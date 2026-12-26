@@ -50,6 +50,7 @@ Window {
             onClicked: bar.closeRequested()
         }
         IconButton {
+            visible: !bar.asking || askRow.fits
             icon.name: bar.maximized ? "restore" : "maximize"
             onClicked: bar.maximizeRequested()
         }
@@ -61,7 +62,7 @@ Window {
         }
     }
 
-    Text {   // the app's name
+    Text { textFormat: Text.PlainText   // the app's name
         visible: !bar.asking
         anchors.left: buttons.right; anchors.leftMargin: Theme.space4 - bar.pad2
         anchors.right: parent.right; anchors.rightMargin: Theme.space4
@@ -73,12 +74,15 @@ Window {
         color: bar.active ? Theme.text : Theme.muted
     }
 
-    Row {   // split: which side
+    Row {   // split: which side; a narrow frame keeps only the two sides (the split icon also cancels)
+        id: askRow
+        readonly property bool fits: bar.width >= Theme.s(560)
         visible: bar.asking
         anchors.left: buttons.right; anchors.leftMargin: Theme.space4 - bar.pad2
         anchors.verticalCenter: parent.verticalCenter
         spacing: Theme.space2
-        Text {
+        Text { textFormat: Text.PlainText
+            visible: askRow.fits
             anchors.verticalCenter: parent.verticalCenter
             text: "SPLIT TO"
             font.family: Theme.fontSans; font.pixelSize: Theme.microFont
@@ -94,6 +98,7 @@ Window {
             onClicked: bar.sideChosen("b")
         }
         BarButton {
+            visible: askRow.fits
             text: "Cancel"
             onClicked: bar.asking = false
         }
