@@ -63,7 +63,9 @@ make release
 - `.dockerignore` excludes `live/` and `build/` (root-owned cache breaks `docker build`).
 - BIOS menu is syslinux/isolinux (template has `timeout 0`; overridden in
   `live/config/bootloaders/{isolinux,syslinux}/`). UEFI menu is GRUB (`bootloaders/grub-pc/grub.cfg`).
-- Do NOT re-run `lb binary` alone: it re-enters the chroot and apt breaks (apt-utils/apt version skew). Use `make clean build` (package cache in live/cache makes it ~8 min).
+- Do NOT re-run `lb binary` alone: it re-enters the chroot and apt breaks (apt-utils/apt version skew). Use `make build`: it always
+  cleans first (live-build skips every finished stage, so a second build used to ship the old ISO), and
+  the package cache in live/cache keeps it at ~8 min.
 - QEMU: `scripts/test-qemu.sh [--uefi] [--headless] [--direct --append "..."] [--disk IMG] [--touch]`;
   serial log `build/logs/serial-<tag>.log`, screenshots `build/shots/<tag>.png`. Selftest unit
   (`backpack-selftest`, VM-only, writes to ttyS0) prints BOOTTIME / TOOLS / MISSING / PERSIST-MARKER-*.
@@ -72,8 +74,10 @@ make release
   appends, and for menu boots (BIOS/UEFI/--disk, where nothing can be appended) the SMBIOS OEM string
   `-smbios type=11,value=io.systemd.credential:backpack.selftest=1`, which systemd (>= 252, trixie has 257)
   imports as a system credential in VMs. Verified the string reaches the guest DMI table under SeaBIOS and
-  OVMF (busybox initrd); the systemd import itself is not yet checked on a booted ISO. A boot without
+  OVMF, and the import on a booted ISO (UEFI menu boot, self-test ran). A boot without
   either marker (a user's VM) no longer runs it. Make targets pass `--iso $(ISO)` (EDITION-aware).
+  test-qemu.sh exits 3 when the self-test reports MISSING, a FAILED-UNIT or a launcher that is absent or
+  unstable (its window must stay for 10 s). Without KVM it uses `-cpu Nehalem`: TCG's AVX2 crashed Qt.
 - `--apt-recommends false` drops live-config's Recommends: **`user-setup` is required** or the
   live user is never created (LightDM then tries the greeter, nothing autologs in). base.list.chroot
   lists it explicitly. Debug a running VM without rebuilding: `scripts/test-qemu.sh --keep-alive 150`
@@ -188,30 +192,28 @@ make release
   `recovery`, `files`, `transfer` (also listed in scripts/gen-package-list.py CATEGORIES). Reboot/
   Shutdown moved from the top bar into SettingsSheet.qml (gear button). Settings QObject
   (settings.py): `uiScale` 0.5–1.6 saved to ~/.config/backpack/gui.json and bound to
-  `Theme.scale`; every size in QML comes from Theme (`Theme.s(px)`), and `compact` triggers at
-  `width < Theme.s(1100)`. **Load to RAM** = `sudo -n python3 -m backpack_touch.toram run`: copies
+  `Theme.scale`; every size in QML comes from Theme (`Theme.s(px)`), and the top bar is measured (see "command lines on buttons"). **Load to RAM** = `sudo -n python3 -m backpack_touch.toram run`: copies
   the squashfs behind live-boot's read-only loop device into a tmpfs at /run/backpack-ram, swaps the
   loop's backing file with the LOOP_CHANGE_FD ioctl (same size + RO loop required), then unmounts
   /run/live/medium; a persistence partition on the stick keeps it busy (message says so). Verified
   with a real squashfs loop mount in a container (data intact after deleting the original file);
-  not yet run on a booted ISO. `toram status` (JSON) works unprivileged; with boot-time `toram`
+  and run on a booted ISO in QEMU. `toram status` (JSON) works unprivileged; with boot-time `toram`
   the image already sits on tmpfs, so the button reads "Running from RAM". **Switch to CLI Mode**
-  = `sudo -n sh -c 'systemctl isolate multi-user.target && chvt 1'` (untested on the ISO).
+  = `sudo -n backpack-cli-mode` (verified on a booted ISO in QEMU).
   Test hooks: BACKPACK_UI_SCALE, BACKPACK_DEMO_SETTINGS=1, BACKPACK_DEMO_SECTION=data.
 - (system monitor) sysmon.py SysMonitor samples /proc/stat + /proc/meminfo every 1 s (60-sample
-  history) for UsageMeter.qml (top bar, hidden below Theme.s(720) wide) and SysMonitorSheet.qml
+  history) for UsageMeter.qml (top bar) and SysMonitorSheet.qml
   (UsageGraph.qml Canvas graphs). CPU model/cores from /proc/cpuinfo; RAM modules from
   `sudo -n dmidecode -t 17` (dmidecode added to gui.list.chroot + deb Depends), parsed by
-  parse_dmidecode_memory (empty slots skipped). Adding the meter moved `compact` to
-  width < Theme.s(1400). Test hook: BACKPACK_DEMO_MONITOR=1.
+  parse_dmidecode_memory (empty slots skipped). Test hook: BACKPACK_DEMO_MONITOR=1.
 - (extra tab) The eDEX top-bar button is gone; eDEX-UI is the `edex-ui` manifest tool in category
   `extra` (Extra tab; app tiles show only an Open button, no form or output), marked `optional: true` with `packages: []`: manifest.load() drops optional
   tools whose command is missing (so the tab disappears without the deb) and `--print-cmds` /
   check-tools.sh skip them. GUI tools now launch via `sh -c "swaymsg fullscreen disable; exec …"`
   like the terminal buttons.
   LTris (Debian `ltris`, GPL-2+, cmd `/usr/games/ltris` since /usr/games may be off the session PATH)
-  and GNOME Web (Debian `epiphany-browser`, GPL-3+, WebKitGTK, Wayland-native) are regular Extra tools, so the tab shows even when the eDEX deb was not built (make build and
-  the normal edition never builds it; `EDITION=extras` does, and release.yml makes that failure fatal on tags). Both are framed like every app window (see "app windows"; LTris opens at its own size); not yet checked on a booted ISO.
+  and GNOME Web (Debian `epiphany-browser`, GPL-3+, WebKitGTK, Wayland-native) are regular Extra tools, so the tab shows even when the eDEX deb was not built (only
+  `make build EDITION=extras` builds it, and release.yml makes a failure fatal on tags). Both are framed like every app window (see "app windows"; LTris opens at its own size); not yet checked on a booted ISO.
 - (backpack field terminal look) GUI Mode is styled after Marc's "Backpack Field Terminal" design
   system (https://claude.ai/artifact/QBvYFJMqGGPx2XKYYL6tm2; the other "Field Terminal" system
   and a Settings switch between looks were dropped at his request). Theme.qml holds its tokens:
@@ -238,8 +240,7 @@ make release
   hairline). Reboot / Shut down / Switch to CLI Mode confirm inside the sheet (`ask` state; the confirm
   button is signal-filled, the consequence is spelled out); no separate dialog. Status line under the
   tool pane is a micro uppercase strip (LAUNCHED / RUNNING / EXIT n / ERROR // …). BpScrollBar.qml =
-  square 6px handle, hidden unless the content scrolls. Top bar drops the wordmark below width
-  Theme.s(960) and the meter below Theme.s(880). Theme property names must not start with `on` +
+  square 6px handle, hidden unless the content scrolls. Theme property names must not start with `on` +
   capital (QML reads them as signal handlers): hence `inkOnAccent` / `inkOnDanger`. Test hook:
   BACKPACK_DEMO_ASK=reboot|poweroff|cli (with BACKPACK_DEMO_SETTINGS=1) opens a confirm state.
 - (command lines on buttons) Design rule: every button that runs a command shows it under its label in
@@ -257,13 +258,13 @@ make release
   `started`); Stop shows `kill -TERM <pid>` with runner.pid. Streamed tools run in their own session (QProcess CreateNewSession), so pid = pgid; Stop is
   asynchronous: SIGTERM to the group (`sudo -n kill` for sudo'd tools), SIGKILL after 1.5 s, and the run ends
   with runner `stopped` (STOPPED, not EXIT 15); runner.stopCommand is the exact line (`kill -TERM -- -<pgid>`). Settings: Load to RAM = settings.ramCommand,
-  Switch to CLI Mode = settings.cliCommand (`[sudo -n ]backpack-cli-mode`, a 2-line sh script in
-  touchmode/bin shipped by the deb: `systemctl isolate multi-user.target && chvt 1`), Reboot/Shut down =
+  Switch to CLI Mode = settings.cliCommand (`[sudo -n ]backpack-cli-mode`, a sh script in touchmode/bin
+  shipped by the deb: `chvt 1` (package `kbd`) FIRST, then `systemctl isolate multi-user.target`: the isolate ends
+  the session the script runs in, so nothing after it is sure to run), Reboot/Shut down =
   system.rebootCommand/poweroffCommand (`[sudo -n ]systemctl reboot|poweroff`; the live user has
   passwordless sudo) and the Python runs exactly those strings. Wi-Fi: real nmcli lines (Rescan shows
   the `-t -f …` scan line), SSID shell-quoted (WifiOverlay.quoted), password as dots once typed,
-  `<device>` placeholder; Connect is disabled with a message on 802.1X networks. Top bar: Terminal/Split/
-  Keyboard show `foot --app-id …` / `pkill -f backpack-split` (Exit split now kills foot that way) /
+  `<device>` placeholder; Connect is disabled with a message on 802.1X networks. Terminal/Keyboard (Settings sheet) and Split (top bar) show `foot --app-id …` / `pkill -f backpack-split` (Exit split now kills foot that way) /
   `pkill -USR1|USR2 -x wvkbd-mobintl` (the `swaymsg fullscreen disable; swaymsg exec` plumbing around
   foot is not shown); toggling buttons give TouchButton `altText`/`altCommand` so `fullWidth` is the
   wider state and the bar never re-tiers on a toggle. Form labels come
@@ -271,9 +272,9 @@ make release
   the flag switch is touch-tall with a chamfered track and shows its flag in command type.
   The top bar is MEASURED, not thresholded (Main.qml): tiers barMeterOnly < barWordmark < barLabels <
   barSettings < barMeter are sums of implicit widths that do not depend on the tier chosen (no binding
-  loop): tabs (an Item wrapping a Row + Repeater) + five icon buttons + the compact meter; + the whole
-  "BACKPACK//LIVE" wordmark (TextMetrics; it is never shortened, only dropped); + the four tool buttons'
-  `fullWidth` (`compact` = width < barLabels, ~1902px at 1.0x: 1920x1080 shows the commands); + the
+  loop): tabs (an Item wrapping a Row + Repeater) + two icon buttons (Split, Settings) + the compact meter; + the whole
+  "BACKPACK//LIVE" wordmark (TextMetrics; it is never shortened, only dropped); + Split's
+  `fullWidth` (`compact` = width < barLabels, ~1210px at 1.0x: 1280x800 shows the command); + the
   Settings label; + the meter's percentages. Settings sheet is acid whatever the section; `extra`'s cat
   colour is acid (tokens.json has no cat-extra); meter/graph numbers are micro, the graph has no area
   fill; wrapped small text uses lineHeight Theme.smallLine (21px). The form Flickable (capped at 40% of
@@ -307,8 +308,9 @@ make release
   bootloaders/grub-pc/backpack/ (background, select_*.png 9-slice, text-*.pf2). GRUB reads only 8-bit RGB(A)
   PNGs (no palette, no 16-bit: a 16-bit background shows colour fringes; write PNG24:/PNG32:), GRUB script has no `&&` (loadfont takes several files), font refs in
   theme.txt are "<-n name> Regular <size>". The progress_bar keeps ~28px height whatever `height` says.
-  vesamenu item text is always the VGA bitmap font. Verified in QEMU with stand-in ISOs only (isolinux
-  BIOS, grub-mkrescue + OVMF); not yet in a real `make build` (check grub-pc/backpack/ lands in /boot/grub).
+  vesamenu item text is always the VGA bitmap font. Verified in QEMU, UEFI with the v1.0.5 ISO carrying this
+  tree's theme and grub.cfg. Menu hotkeys must avoid GRUB's own e/c (CLI Mode = `l`), and a submenu must not source
+  theme.cfg again (it opened with an error).
 - (usb writer app) `tools/usb-writer/app` = standalone writer for Linux/Windows/macOS (Go + Wails v2.12,
   plain HTML/CSS/JS frontend in `frontend/dist`, Field Terminal tokens copied into `style.css`).
   `flash/` writes the ISO, appends p3 to the image's MBR (1 MiB aligned, like `sfdisk --append`) and
@@ -378,7 +380,7 @@ make release
   (`move window to mark _bp_launcher`), and tiles the Split terminal itself. Another window of a framed app's pid
   = a dialog: floated centred, unframed (60% of the screen when it opened inside the frame; re-sized after 400ms
   since the first commit overrides). Tested in headless sway 1.9 (Ubuntu) with a wlr-virtual-pointer helper
-  (wlrctl's one-shot device is gone before Qt binds a pointer); not yet on a booted ISO (trixie sway 1.10).
+  (wlrctl's one-shot device is gone before Qt binds a pointer); and in trixie's own sway 1.10.1.
   BACKPACK_WINDOWS_DEBUG=1 logs every swaymsg; failed ones are always logged.
 - (ISO editions) Two editions: `normal` (Makefile default, Network + Data tabs) and `extras` (adds the
   manifest's `extra` category: LTris, GNOME Web, OBS Studio, eDEX-UI). gen-package-list.py always writes
@@ -386,7 +388,7 @@ make release
   only, the gitignored extras.list.chroot (removed for normal). `--manifest-out` writes the ISO's
   /etc/backpack/tools.yaml: a copy for extras, a filtered dump for normal (so the Extra tab is empty and
   hidden); /etc/backpack/edition holds the name. Normal deletes any staged edex-ui deb. `make build`
-  runs `make clean` itself when live/.build exists and build/.edition names the other edition.
+  always cleans first, so editions never mix.
   Release assets: `backpack-live-<v>-amd64.iso` (normal) and `backpack-extras-<v>-amd64.iso` (NOT
   backpack-live-*, so writers released before editions still download the normal one); release.yml's
   iso job is a matrix over editions (artifacts iso-<edition>, build-log-<edition>; publish downloads only
@@ -401,3 +403,25 @@ make release
   python error in a pipe was ignored). tools/ventoy/*.sh detach only loops of their own image
   (`losetup -j`), never `losetup -D` (host-wide). tools/docker/edex-deb.sh logs each step and tails it
   (a `| tail` hid npm/electron-builder failures).
+- (Stream Deck) deck.py + deckkeys.py draw and drive an Elgato deck: LAYOUTS per key count (6, 8, 15, 32) for the screens
+  apps / nav / list / keypad; hardware = vendored python-elgato-streamdeck (_vendor/StreamDeck, see VENDORED.md) over
+  `libhidapi-libusb0`, udev rule 70-backpack-streamdeck.rules. 8-key decks have one key for Run and Stop. Home while an app
+  covers the launcher calls windows.raiseLauncher(); then the bar has "Back to <app>" and Home on the deck returns to it
+  (windows.showApps()). Without a deck: BACKPACK_DECK=dummy-15|dummy-6|dummy-32|dummy-plus|dummy-neo, and
+  BACKPACK_DECK_SHOT=FILE.png saves the faces. Not tested on real hardware.
+- (output pane) runner._pane_text strips ANSI sequences and applies `\r` (a progress line replaces itself); a sequence cut at
+  the end of a read is held back. Every QML Text is `textFormat: Text.PlainText` (tool output, SSIDs and file names are not
+  markup). The running tool's pid is kept in a file so that `backpack-touch` can stop a tool left over when the launcher
+  died; sway.config starts the launcher in a loop, so a crash brings it back after 2 s.
+- (manifest checks) Arg type `fixed` = a word that is always emitted and has no form field. Hook 0150-check-tools fails the
+  ISO build when a manifest command is missing from the image.
+- (dialog focus) In windows.py a dialog that opens while its app is being framed takes the focus last: `_assemble` and the
+  dialog branch of `_new` both focus it. When an app's framed window closes but another one stays, `_adopt` frames that one.
+- (writers) mkusb.sh, the GTK writer and the Go app leave 1 GiB (HEADROOM / `headroom`) before p3 so a bigger image fits an
+  update that keeps persistence. mkusb.sh reads labels with `blkid -p` (lsblk needs udev). The Go app's confirm sheet writes
+  the request it showed, whatever changed behind it. `Newer` treats `v1.1.0-rc1` as older than `v1.1.0`; release.yml marks
+  tags with `-` as pre-releases, so `releases/latest` skips them.
+- (tests) Launcher: `QT_QPA_PLATFORM=offscreen BACKPACK_MANIFEST=manifest/tools.yaml PYTHONPATH=touchmode python3 -m unittest
+  discover -s touchmode/tests` (test_launcher, test_runner, test_deck). Writers: `sudo scripts/test-mkusb.sh` (loop devices),
+  `go test ./...` in tools/usb-writer/app, `NODE_PATH=$(npm root -g) node test/ui.mjs` there (frontend in Chromium with a fake
+  Go side). All but ui.mjs run in CI.

@@ -83,12 +83,16 @@ make release        # staged ISO + SHA256SUMS in build/release/ (EDITION=extras 
 ```
 
 The test, `mkusb` and `ventoy` targets use the ISO of `EDITION` too (e.g. `make test-bios EDITION=extras`).
+The QEMU tests fail when a tool is missing, a service failed or GUI Mode does not stay up. They need
+`qemu-system-x86`, `ovmf`, `xorriso`, `fdisk`, `e2fsprogs`, `socat` and `netpbm` on the host.
+`sudo make test-mkusb` tests the USB writer script on image files and loop devices, without an ISO.
 
 Build on a native Debian/Ubuntu host without Docker by passing `USE_DOCKER=0` (needs
 `live-build` >= 2023 and root). On Ubuntu this will not work — its `live-build` is a dead fork.
 
 First build pulls ~1 GB of packages and takes roughly 8-12 minutes; later builds reuse the
-package cache.
+package cache. Every build starts from a clean tree, so changes to the manifest or to files in
+`live/config` always end up in the image.
 
 ### eDEX-UI (optional)
 
@@ -97,12 +101,12 @@ modernized fork in `touchmode/edex/` (Electron 37). `make build EDITION=extras` 
 skips it); by hand:
 
 ```bash
-docker build -t backpack-edex -f tools/docker/Dockerfile.edex tools/docker
-scripts/build-edex-deb.sh        # -> live/config/packages.chroot/edex-ui_*.deb
+make edex-deb                        # -> live/config/packages.chroot/edex-ui_*.deb
+make build EDITION=extras EDEX=0     # an extras ISO with the package built above
 ```
 
 Without it the image still builds and the eDEX-UI tile simply does not appear; the Extra tab
-still lists the other apps (LTris, GNOME Web). Release tag builds set `EDEX_REQUIRED=1`, which
+still lists the other apps (LTris, GNOME Web, OBS Studio). Release tag builds set `EDEX_REQUIRED=1`, which
 makes a failed eDEX-UI build fail the extras ISO instead.
 
 ### Releases
@@ -132,6 +136,11 @@ scripts/mkusb.sh --dry-run /dev/sdX   # print every command without touching the
 
 `mkusb.sh` refuses disks larger than 256 GB without `--force`, refuses the running system disk,
 and asks you to type the device name to confirm. **It erases the target disk.**
+
+All the writers leave 1 GB free between the system and the persistence partition, so a later,
+bigger release still fits with `KEEP=1`. Sticks written before this have no such gap: when a new
+image is too big for one, the writer says so and changes nothing. Copy your files off, then write
+the stick from scratch.
 
 ### Backpack USB Writer for Linux, Windows and macOS
 
@@ -165,7 +174,7 @@ Build it with `make usb-writer-app` (needs Go and, on Linux, `libgtk-3-dev libwe
 
 Without a checkout, you can also install the GTK **Backpack USB Writer** from a release: the `.deb`
 (`sudo apt install ./backpack-usb-writer_*_all.deb`, then start it from the app menu) or the
-AppImage (`chmod +x` and run). Both use the system's GTK 4, so the AppImage needs `python3-gi`
+AppImage (`chmod +x` and run). Both use the system's GTK 4 (4.10 or newer), so the AppImage needs `python3-gi`
 and `gir1.2-gtk-4.0` (stock on Ubuntu 24.04+ / Debian trixie desktops).
 
 ## Stream Deck
@@ -177,7 +186,10 @@ Deck + and Neo). Plug it in at any time; the keys follow what the launcher is do
   and page arrows when a tab has more tools than keys.
 - **A tool or sheet is open**: arrow keys move the keyboard focus (the acid ring) between the
   controls on screen, **Select** presses the focused one (toggles a switch, picks a chip, presses a
-  button), plus Run, Stop, Back, the on-screen keyboard, Home and Settings.
+  button). Decks with 15 or more keys also have Run, Stop, Back, the on-screen keyboard, Home and
+  Settings; the + and Neo have Run (Stop while a tool runs), Home and Settings; the Mini has Home.
+- **An app covers the launcher**: Home brings the launcher to the front and, from there, goes back
+  to the app.
 - **A dropdown** opens as soon as focus reaches it: up/down move through the list and Select picks.
 - **An address or number field** (a target, host or range) turns the deck into a keypad: 0-9, `.`,
   `/`, Delete (hold to clear) and Done. The first digit replaces the field's default.

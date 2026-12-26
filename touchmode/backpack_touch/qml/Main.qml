@@ -18,7 +18,7 @@ ApplicationWindow {
     // layout modes: portrait -> stacked panes. The top bar is measured, not thresholded: it shows the
     // tool buttons with label + command line when their full widths fit beside the wordmark, the tabs
     // and the gear (`compact` = they do not: icon-only buttons), then spends what is left on the
-    // "//LIVE" half of the wordmark and the meter's percentages, in that order. Every term is an
+    // Settings label and the meter's percentages, in that order. Every term is an
     // implicit width that does not depend on the tier chosen, so there is no binding loop.
     readonly property bool portrait: height > width
     // what the bar needs, tier by tier (each adds to the one before; 5 gaps between 6 items):
@@ -58,7 +58,7 @@ ApplicationWindow {
     readonly property bool busyElsewhere: !!(runner && runner.running) && !runHere
 
     // Theme.scale = the UI size slider, lowered in 0.05 steps while even the narrowest top bar (tabs +
-    // five icon buttons, no meter) is wider than the window, so the gear stays on screen. Assigned, not
+    // two icon buttons, no meter) is wider than the window, so the gear stays on screen. Assigned, not
     // bound: the bar's width depends on the scale. A new slider value or window width starts again from
     // the slider value; re-measuring after that only ever lowers it, so it always settles.
     readonly property real barFloor: barMeterOnly - meter.compactWidth - Theme.gap

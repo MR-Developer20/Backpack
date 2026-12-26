@@ -243,7 +243,7 @@ class Windows(QObject):
             h = int(ws["height"] * 0.6) if moved else min(geo.get("height") or 320, ws["height"])
             place = (f"[con_id={cid}] floating enable, border pixel 2, resize set width {w} px height {h} px, "
                      "move position center")
-            swaymsg(place)
+            swaymsg(place, f"[con_id={cid}] focus")   # framing its app may have taken the focus
             QTimer.singleShot(400, lambda: swaymsg(place))   # again once it has drawn at its first size
             return
         f = Frame(cid, pid, (geo.get("width", 0), geo.get("height", 0)))
@@ -295,7 +295,8 @@ class Windows(QObject):
         bar_node = find_node(tree, bar_con) or {}
         self._deco = (bar_node.get("deco_rect") or {}).get("height") or self._deco
         self._apply(f)
-        swaymsg(f"[con_id={f.app}] focus")
+        # a dialog that opened while the frame was made keeps the keyboard, and stays on top
+        swaymsg(f"[con_id={f.dialogs[-1] if f.dialogs else f.app}] focus")
 
     def _closed(self, cid):
         f = self._frames.pop(cid, None)
