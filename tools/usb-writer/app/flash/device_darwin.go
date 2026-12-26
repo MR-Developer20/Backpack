@@ -40,6 +40,7 @@ type duInfo struct {
 	Internal            bool
 	VirtualOrPhysical   string
 	ParentWholeDisk     string
+	DeviceBlockSize     int
 	APFSPhysicalStores  []struct{ APFSPhysicalStore string }
 }
 
@@ -89,6 +90,7 @@ func ListDrives() ([]Drive, error) {
 		AllDisksAndPartitions []struct {
 			DeviceIdentifier string
 			Size             int64
+			Content          string
 			MountPoint       string
 			Partitions       []struct {
 				DeviceIdentifier string
@@ -125,13 +127,15 @@ func ListDrives() ([]Drive, error) {
 		if d.MountPoint != "" {
 			dr.Mounted = append(dr.Mounted, d.MountPoint)
 		}
-		for i, p := range d.Partitions {
+		// macOS cannot read ext labels without root, and it may show the image's Apple partition
+		// map instead of the MBR that lists persistence. So a drive that looks like a Backpack
+		// stick counts as one that may be updated; the writer checks the label before it writes.
+		dr.Persistence = strings.EqualFold(d.Content, "Apple_partition_scheme")
+		for _, p := range d.Partitions {
 			if p.MountPoint != "" {
 				dr.Mounted = append(dr.Mounted, p.MountPoint)
 			}
-			// macOS cannot read ext labels without root: a Linux partition after the image's
-			// two is taken as persistence here; the writer checks the label before keeping it.
-			if i >= 2 && strings.EqualFold(p.Content, "Linux") {
+			if strings.EqualFold(p.Content, "Linux") {
 				dr.Persistence = true
 			}
 		}
@@ -177,6 +181,9 @@ func openDisk(path string, want Expect, emit func(Event)) (*device, error) {
 		if _, err := checkTarget(drives, "/dev/"+id, want, samePath); err != nil {
 			return nil, err
 		}
+	}
+	if err := checkSectorSize(path, info.DeviceBlockSize); err != nil {
+		return nil, err
 	}
 	emit(Event{Log: "Unmounting " + id})
 	if out, err := exec.Command("diskutil", "unmountDisk", "force", "/dev/"+id).CombinedOutput(); err != nil {

@@ -209,7 +209,7 @@ func Newer(current, tag string) bool {
 			return t[i] > c[i]
 		}
 	}
-	return false
+	return strings.Contains(current, "-") && !strings.Contains(tag, "-") // v1.1.0-rc1 -> v1.1.0
 }
 
 func parse(v string) ([3]int, bool) {

@@ -25,6 +25,7 @@ func TestNewer(t *testing.T) {
 		{"v1.0.0", "v1.0.1", true}, {"v1.2.0", "v1.10.0", true}, {"v1.2.0", "v1.2.0", false},
 		{"v2.0.0", "v1.9.9", false}, {"dev", "v1.0.0", true}, {"0.0.0-abc1234", "v0.1.0", true},
 		{"v1.0.0", "nightly", false}, {"1.0", "v1.0.1", true},
+		{"v1.1.0-rc1", "v1.1.0", true}, {"v1.1.0", "v1.1.0-rc1", false}, {"v1.1.0-rc1", "v1.1.0-rc1", false},
 	} {
 		if got := Newer(c.cur, c.tag); got != c.want {
 			t.Errorf("Newer(%q, %q) = %v", c.cur, c.tag, got)

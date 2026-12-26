@@ -85,6 +85,14 @@ func cli(args []string) int {
 		}
 		return 0
 	}
+	if *extras {
+		fmt.Fprintln(os.Stderr, "--extras only works with --download-iso")
+		return 2
+	}
+	if *jsonOut != "" && !*yes {
+		fmt.Fprintln(os.Stderr, "--json needs --yes: it cannot ask for confirmation")
+		return 2
+	}
 	// The window's worker reports through --json: open it first, so every failure below,
 	// a panic included, reaches the window instead of a terminal nobody sees.
 	emit := printEvent
@@ -140,10 +148,13 @@ func cli(args []string) int {
 		if err != nil {
 			return fail(2, err)
 		}
+		if n < flash.MinPersist {
+			return fail(2, fmt.Errorf("--size %s is less than 64 MB: give a unit, for example 5G", *size))
+		}
 		o.Persist = n
 	}
 
-	if !*yes && *jsonOut == "" {
+	if !*yes {
 		if o.Keep {
 			fmt.Printf("The system on %s will be replaced with %s. The persistence partition is kept.\n", o.Device, o.ISO)
 		} else {
@@ -193,7 +204,11 @@ func cliUpdate() int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	if r == nil || !update.Newer(version, r.Tag) {
+	if r == nil {
+		fmt.Fprintln(os.Stderr, "No published release found: cannot check for updates.")
+		return 1
+	}
+	if !update.Newer(version, r.Tag) {
 		fmt.Printf("Backpack USB Writer %s is up to date.\n", version)
 		return 0
 	}

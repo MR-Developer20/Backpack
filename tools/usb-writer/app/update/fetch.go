@@ -18,7 +18,7 @@ var Parts = 8
 
 var parallelMin int64 = 64 << 20 // smaller files use one connection
 
-const partRetries = 4
+const partRetries = 8 // in a row without any data
 
 var errNoRange = errors.New("server ignores Range requests")
 
@@ -110,12 +110,15 @@ func fetchRange(ctx context.Context, f *os.File, url string, start, end int64, d
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(time.Duration(try) * time.Second):
+			case <-time.After(time.Duration(min(try, 5)) * time.Second):
 			}
 		}
 		var got int64
 		got, err = fetchRangeOnce(ctx, f, url, start, end, done, buf)
 		start += got
+		if got > 0 {
+			try = 0 // it moves: only give up after retries that bring nothing
+		}
 		if err == nil || errors.Is(err, errNoRange) || ctx.Err() != nil {
 			return err
 		}

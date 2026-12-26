@@ -390,7 +390,10 @@ func FormatExt3(w io.WriterAt, off, sizeBytes int64, label string, files map[str
 	be.PutUint32(jsb[12:], blockSize)
 	be.PutUint32(jsb[16:], jn)
 	be.PutUint32(jsb[20:], 1) // s_first
-	be.PutUint32(jsb[24:], 1) // s_sequence
+	// s_sequence: random, not 1. The old journal blocks are not wiped; when the drive was formatted
+	// by this writer before, its old transactions sit at the same place with the same numbers and
+	// a recovery after an unclean unplug would replay them over the new filesystem.
+	be.PutUint32(jsb[24:], le.Uint32(uuid)&0x7fffffff|1)
 	copy(jsb[48:], uuid)
 	be.PutUint32(jsb[64:], 1) // s_nr_users
 	blocks[jdata[0]] = jsb

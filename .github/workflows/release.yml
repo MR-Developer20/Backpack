@@ -226,5 +226,7 @@ jobs:
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber -R "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" dist/* --verify-tag --generate-notes --title "Backpack Live $TAG" -R "$GITHUB_REPOSITORY"
+            # v1.2.0-rc1 is a pre-release: the USB writer offers only the latest full release
+            PRE=""; case "$TAG" in *-*) PRE=--prerelease;; esac
+            gh release create "$TAG" dist/* $PRE --verify-tag --generate-notes --title "Backpack Live $TAG" -R "$GITHUB_REPOSITORY"
           fi

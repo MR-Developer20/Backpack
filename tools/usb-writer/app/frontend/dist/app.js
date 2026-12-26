@@ -62,6 +62,7 @@ function dropdown(el, cls, onPick) {
       o.querySelector(".tag").textContent = it.tag || "";
       o.onclick = () => pick(it);
       list.append(o);
+      if (i === dd.hl) o.scrollIntoView({ block: "nearest" });
     });
   }
   btn.onclick = () => (el.classList.contains("open") ? close() : open());
@@ -284,7 +285,8 @@ async function refreshDrives(keepStatus) {
   if (had && (!cur || driveKey(cur) !== state.selKey)) selectDrive(null);
   if (!had && !keepStatus && state.drives.length === 1) selectDrive(state.drives[0]);
   const d = drive();
-  if (d && !state.running && !keepStatus) state.keep = !!d.persistence;
+  if (!keepStatus) state.finished = false; // a manual refresh starts over: back to the "Ready" line
+  if (d && !had && !state.running && !keepStatus) state.keep = !!d.persistence; // newly picked, not re-read
   const status = $("status").textContent, cls = $("status").className;
   render();
   if (keepStatus) { $("status").textContent = status; $("status").className = cls; }
@@ -318,6 +320,9 @@ function openConfirm() {
     $("c-ok").className = "btn danger cut";
     $("c-ok-lbl").textContent = "Erase and write";
   }
+  // what the sheet shows is what gets written: a drive refresh, a finished download or a dropped
+  // file may change the selection while the sheet is open
+  state.req = request();
   $("c-ok-cmd").textContent = $("cmdline").textContent;
   $("confirm").hidden = false;
   $("c-cancel").focus();
@@ -329,9 +334,9 @@ async function start() {
   state.running = true;
   state.finished = false;
   render();
-  log("$ " + $("cmdline").textContent);
+  log("$ " + $("c-ok-cmd").textContent);
   try {
-    await api().Write(request());
+    await api().Write(state.req);
   } catch (err) {
     onJob({ error: String(err), end: true });
   }
@@ -378,7 +383,7 @@ function onUpdate(e) {
       $("upd-lbl").textContent = "Restart to finish";
       $("upd-cmd").textContent = `${state.rel.latest} installed`;
       b.disabled = false;
-      b.onclick = () => api().RestartApp();
+      b.onclick = () => api().RestartApp().catch((err) => log("update: " + err, true));
     } else {
       $("upd-lbl").textContent = `Updating ${e.total ? Math.floor((e.done / e.total) * 100) : 0}%`;
     }
