@@ -27,14 +27,21 @@ xo() { xorriso "$@" >"$TMP/xorriso.log" 2>&1 || { cat "$TMP/xorriso.log" >&2; ec
 # 1. strip the persistence boot param (irrelevant under memdisk/RAM boot)
 xo -osirrox on -indev "$SRC" \
   -extract /boot/grub/grub.cfg "$TMP/grub.cfg" \
-  -extract /isolinux/live.cfg "$TMP/live.cfg"
+  -extract /isolinux/live.cfg "$TMP/live.cfg" \
+  -extract /sha256sum.txt "$TMP/sha256sum.txt"
 sed -i 's/ persistence//g' "$TMP/grub.cfg" "$TMP/live.cfg"
+# keep the ISO's own checksum list true (`verify-checksums` boot parameter, sha256sum -c)
+for p in boot/grub/grub.cfg isolinux/live.cfg; do
+  h="$(sha256sum "$TMP/${p##*/}" | cut -d' ' -f1)"
+  sed -i "s#^[0-9a-f]\{64\}\(  \./$p\)\$#$h\1#" "$TMP/sha256sum.txt"
+done
 # xorriso refuses to overwrite an existing -outdev image (exit 32): drop the previous one
 rm -f "$DST"
 xo -indev "$SRC" -outdev "$DST" \
   -boot_image any replay -compliance no_emul_toc \
   -map "$TMP/grub.cfg" /boot/grub/grub.cfg \
-  -map "$TMP/live.cfg" /isolinux/live.cfg
+  -map "$TMP/live.cfg" /isolinux/live.cfg \
+  -map "$TMP/sha256sum.txt" /sha256sum.txt
 
 # 2. Ventoy auto_memdisk plugin: force memdisk mode for this ISO (path is relative to the
 #    Ventoy partition root; keep the ISO at the root of the Ventoy drive).

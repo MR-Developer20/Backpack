@@ -8,7 +8,8 @@
 #              scripts/qemu-serial.sh 'command' sends a line; output appears in the serial log
 #   --disk     boot from a raw disk image (e.g. build/test-usb.img) instead of the ISO; the guest
 #              is shut down gracefully so the persistence partition is flushed
-# Exit 0 when BACKPACK-SELFTEST-DONE appears on the serial log before the timeout.
+# Exit 0 when BACKPACK-SELFTEST-DONE appears on the serial log before the timeout and the self-test
+# found no missing tool, failed unit or absent GUI session (then 3).
 # The guest's backpack-selftest.service only runs when asked: every boot here passes the
 # system credential `backpack.selftest` as an SMBIOS type 11 OEM string (works through the real
 # BIOS/UEFI menus), and --direct boots also put `backpack.selftest` on the kernel command line.
@@ -26,6 +27,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac; shift
 done
+if [ $DIRECT = 0 ] && { [ -n "$APPEND" ] || [ $CONSOLE = 1 ]; }; then echo "--append and --console need --direct" >&2; exit 2; fi
 [ -f "$ISO" ] || { echo "missing ISO: $ISO" >&2; exit 2; }
 ISO="$(cd "$(dirname "$ISO")" && pwd)/$(basename "$ISO")"   # absolute (build/direct/source compares it)
 [ -z "$DISK" ] || [ -f "$DISK" ] || { echo "missing disk: $DISK" >&2; exit 2; }
@@ -43,7 +45,8 @@ Q=(qemu-system-x86_64 -m 3G -smp 2 -nic user,model=virtio-net-pci
    -chardev "socket,id=ser0,path=$SER,server=on,wait=off,logfile=$LOG" -serial chardev:ser0
    -monitor "unix:$MON,server,nowait" -qmp "unix:$B/qemu-qmp.sock,server,nowait" -no-reboot
    -smbios "type=11,value=io.systemd.credential:backpack.selftest=1")
-if [ -w /dev/kvm ]; then Q+=(-enable-kvm -cpu host); else Q+=(-cpu max); echo "warn: no KVM, using TCG (slow)"; fi
+# not -cpu max without KVM: QEMU then emulates AVX2, on which llvmpipe crashes and sway with it
+if [ -w /dev/kvm ]; then Q+=(-enable-kvm -cpu host); else Q+=(-cpu Nehalem); echo "warn: no KVM, using TCG (slow)"; fi
 # headless still needs a display backend for monitor input injection (sendkey/mouse_move): loopback VNC
 [ $HEADLESS = 1 ] && Q+=(-display "vnc=127.0.0.1:${QEMU_VNC_DISPLAY:-9},to=99") || Q+=(-display gtk)
 # QEMU_RES=WxH sets the virtio-vga native mode (e.g. 800x1280 to boot a portrait screen)
@@ -70,7 +73,8 @@ if [ $DIRECT = 1 ]; then
      [ "$(cat "$B/direct/source" 2>/dev/null)" != "$ISO" ]; then
     rm -f "$B/direct/source"
     xorriso -osirrox on -indev "$ISO" -extract /live/vmlinuz "$B/direct/vmlinuz" \
-            -extract /live/initrd.img "$B/direct/initrd.img" >/dev/null 2>&1
+            -extract /live/initrd.img "$B/direct/initrd.img" >"$B/logs/extract.log" 2>&1 ||
+      { cat "$B/logs/extract.log" >&2; echo "cannot extract /live/vmlinuz and /live/initrd.img from $ISO" >&2; exit 2; }
     echo "$ISO" > "$B/direct/source"
   fi
   BASE_APPEND="$(sed -n 's/^LB_BOOTAPPEND_LIVE="\(.*\)"$/\1/p' "$ROOT/live/config/binary" 2>/dev/null || true)"
@@ -103,6 +107,8 @@ if kill -0 $QPID 2>/dev/null; then
 fi
 wait $QPID 2>/dev/null || true
 
+PROBLEM='^(MISSING|FAILED-UNIT):|^GUI-SESSION: (absent|unstable)|^LIVE-USER: absent|^TOUCH-SESSION: .*(sway|launcher)=absent'
+if [ $rc = 0 ] && grep -aEq "$PROBLEM" "$LOG"; then rc=3; fi
 echo "== $TAG: $([ $rc = 0 ] && echo PASS || echo FAIL) (${SECONDS}s elapsed, log: ${LOG#$ROOT/})"
 grep -E '^(STATE|BOOTTIME|TOOLS|MISSING|FAILED-UNIT|LIVE-USER|GUI-SESSION|TOUCH-SESSION|TOUCH-CONF|SWAY-INPUT|SWAY-LOG|PERSIST-MARKER|HOME-MOUNT|CMDLINE)' "$LOG" || tail -n 5 "$LOG"
 exit $rc

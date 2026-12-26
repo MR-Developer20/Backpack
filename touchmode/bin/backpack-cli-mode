@@ -5,3 +5,4 @@
 set -e
 chvt 1
 systemctl isolate multi-user.target
+pkill -x sway || true   # a GUI session started by hand from a tty (backpack-touch-session)

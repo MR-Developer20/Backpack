@@ -56,7 +56,7 @@ terminal-box: "select_*.png"
 	scrollbar = false
 }
 
-# timeout: an acid bar under the menu that runs down to the automatic boot
+# timeout: an acid bar under the menu that fills up until the automatic boot
 + progress_bar {
 	id = "__timeout__"
 	left = 50%-430
