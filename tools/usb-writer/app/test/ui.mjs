@@ -72,6 +72,16 @@ await test("Refresh keeps the chosen mode and drive", { drives: [drive("/dev/sdb
   await p.waitForTimeout(50);
   assert.match(await text(p, "cmdline"), /--size 5G \/dev\/sdc/);
 });
+await test("Update comes back when persistence was out of sight after a failed write", { drives: [drive("/dev/sdb", true)] }, async (p) => {
+  await p.click("#mode-dd .dd-btn"); await p.click("#mode-dd .dd-opt:nth-child(2)");
+  await p.click("#write"); await p.click("#c-ok");
+  await p.evaluate((d) => { window.T.drives = d; }, [drive("/dev/sdb")]);
+  await job(p, { error: "no", end: true });
+  await p.waitForTimeout(100);
+  await refresh(p, [drive("/dev/sdb", true)]);
+  await p.waitForTimeout(50);
+  assert.match(await text(p, "cmdline"), /--keep-persistence/);
+});
 await test("Refresh offers Update once persistence shows up", { drives: [drive("/dev/sdb")] }, async (p) => {
   await refresh(p, [drive("/dev/sdb", true)]);
   await p.waitForTimeout(50);

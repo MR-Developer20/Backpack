@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 os.environ.setdefault("BACKPACK_MANIFEST", str(ROOT / "manifest" / "tools.yaml"))
 
 import yaml
-from PySide6.QtCore import Q_ARG, QMetaObject, Qt, QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, QPointF, Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QWheelEvent
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtTest import QTest
@@ -374,6 +375,57 @@ class Launcher(unittest.TestCase):
             add(20000)
         self.assertLessEqual(len(pane.property("text")), 150000 + 100000)
         self.assertLess(pane.property("written"), 1000000)
+        QMetaObject.invokeMethod(pane, "clear")
+
+    def test_output_follows_again_from_the_end_while_lines_arrive(self):
+        self.open("nmap")
+        pane = self.items(lambda it: it.objectName() == "outputPane")[0]
+        flick = next(i for i in self.items(lambda it: it.inherits("QQuickFlickable")) if i.parentItem() == pane)
+        left = lambda: flick.property("contentHeight") - flick.height() - flick.property("contentY")
+        add = lambda n=1: QMetaObject.invokeMethod(pane, "append", Q_ARG("QVariant", "line\n" * n))
+
+        def lines(ms):
+            for _ in range(ms // 100):
+                add()
+                QTest.qWait(100)
+
+        def drag(start, stop, hold):
+            at = lambda f: bar.mapToScene(QPointF(bar.width() / 2, 3 + (bar.height() - 6) * f)).toPoint()
+            QTest.mousePress(self.win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at(start))
+            for i in range(1, 9):
+                QTest.mouseMove(self.win, at(start + (stop - start) * i / 8))
+                QTest.qWait(15)
+            lines(hold)
+            QTest.mouseRelease(self.win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at(stop))
+
+        QMetaObject.invokeMethod(pane, "clear")
+        add(200)
+        QTest.qWait(50)
+        bar = next(i for i in self.items(lambda it: it.inherits("QQuickScrollBar")) if i.parentItem() == flick)
+        drag(0.98, 0.3, 200)
+        lines(300)
+        self.assertGreater(left(), 500)   # reading further up: left there
+        self.assertFalse(pane.property("follow"))
+        drag(0.3 + 0.02, 1.0, 400)
+        lines(500)
+        self.assertLess(left(), 2)
+        self.assertTrue(pane.property("follow"))
+
+        def wheel(y, notches):
+            pos = flick.mapToScene(QPointF(flick.width() / 2, flick.height() / 2))
+            for _ in range(notches):
+                ev = QWheelEvent(pos, self.win.mapToGlobal(pos), QPoint(), QPoint(0, 120 * y), Qt.MouseButton.NoButton,
+                                 Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+                ev.setTimestamp(int(time.monotonic() * 1000))   # Qt ignores a second notch at the same time
+                QGuiApplication.sendEvent(self.win, ev)
+                add()
+                QTest.qWait(40)
+        wheel(1, 6)
+        lines(500)
+        self.assertGreater(left(), 100)
+        wheel(-1, 40)
+        lines(1500)
+        self.assertLess(left(), 2)
         QMetaObject.invokeMethod(pane, "clear")
 
     def test_ssid_is_shown_literally(self):

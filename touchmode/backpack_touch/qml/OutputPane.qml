@@ -11,7 +11,18 @@ Chamfer {
     property bool follow: true    // stay at the end as output arrives; off while someone reads further up
     property int written: 0       // characters since the text was last assigned
 
+    // the end was reached in the scroll gesture under way: lines that arrive before it is over move the
+    // end away again, so its last position alone does not say it
+    property bool reached: false
+    readonly property bool scrolling: flick.moving || sb.pressed
+    onScrollingChanged: {
+        if (scrolling) { reached = nearEnd(); follow = false }
+        else if (reached || nearEnd()) { follow = true; toEnd() }
+    }
+    function nearEnd(lines) { return flick.contentY >= area.height - flick.height - Theme.smallLine * (lines || 1) }
+
     function append(s) {
+        if (!scrolling && nearEnd()) follow = true
         // a leading carriage return redraws the last line (rsync's progress; runner.py _pane_text)
         if (s.charAt(0) === "\r") { area.remove(area.text.lastIndexOf("\n") + 1, area.length); s = s.slice(1) }
         // insert/remove lay out only what changed; `text += s` would lay out the whole pane each time
@@ -37,8 +48,15 @@ Chamfer {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         onHeightChanged: if (pane.follow) pane.toEnd()   // Split, the on-screen keyboard, rotation
-        onMovementStarted: pane.follow = false
-        onMovementEnded: pane.follow = atYEnd
+        property real lastY: 0
+        property real turnY: 0   // where the last movement up ended
+        onContentYChanged: {
+            // on the way down (by more than a rounding step) a few lines short will do: fast output keeps
+            // moving the end ahead of the wheel
+            if (contentY < lastY) { pane.reached = pane.nearEnd(); turnY = contentY }
+            else if (pane.nearEnd(contentY > turnY + Theme.smallLine ? 5 : 1)) pane.reached = true
+            lastY = contentY
+        }
         TextEdit {
             id: area
             width: flick.width - (sb.visible ? sb.width : 0)
@@ -51,6 +69,6 @@ Chamfer {
             text: ""
             onHeightChanged: if (pane.follow) pane.toEnd()
         }
-        ScrollBar.vertical: BpScrollBar { id: sb; onPressedChanged: pane.follow = !pressed && flick.atYEnd }
+        ScrollBar.vertical: BpScrollBar { id: sb }
     }
 }

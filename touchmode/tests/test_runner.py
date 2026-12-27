@@ -261,6 +261,22 @@ class Frames(unittest.TestCase):
         self.assertEqual(cmds[:2], ['[con_id=10] move container to workspace "1"', '[con_id=5] move container to workspace "1"'])
         self.assertEqual(cmds[-1], "[con_id=5] focus")   # the dialog, not the app under it
 
+    def test_home_while_a_frame_is_being_made(self):
+        f = W.Frame(1, 100, (0, 0))
+        f.bar = mock.MagicMock()
+        f.bar.property.return_value = 64
+        self.w._frames = {1: f}
+        self.w.raiseLauncher()
+        self.assertFalse([c for c in self.commands() if "to workspace" in c])   # the bar must find it in place
+        tree = {"id": 0, "nodes": [{"id": 2, "type": "workspace", "name": "1", "floating_nodes": [
+            {"id": 10, "type": "floating_con", "nodes": [{"id": 11}, {"id": 1}]}]}]}
+        with mock.patch.object(W, "sway_get", return_value=tree):
+            self.w._assemble(f, 11)
+        cmds = self.commands()
+        self.assertLess(cmds.index("[con_id=1] fullscreen disable"), cmds.index(f"[con_id=10] move container to workspace {W.PARKED}"))
+        self.assertEqual(cmds[-1], f"{W.LAUNCHER} focus")
+        self.assertNotIn("[con_id=1] focus", cmds)
+
     def test_nothing_is_raised_once_the_last_app_closed(self):
         self.w._frames = {1: W.Frame(1, 100, (0, 0))}
         self.w.raiseLauncher()
@@ -287,6 +303,7 @@ class Frames(unittest.TestCase):
         tree = {"id": 10, "nodes": [{"id": 11, "rect": {"height": 400}}, {"id": 1, "fullscreen_mode": 1}]}
         with mock.patch.object(W, "sway_get", return_value=tree), mock.patch.object(self.w, "_apply") as apply:
             self.w._settle(f, 0)
+            self.w._settle(f, 0)   # a second time it is the user's: F11, a video
         self.assertEqual(self.commands(), ["[con_id=1] fullscreen disable"])
         apply.assert_called_once_with(f)
 

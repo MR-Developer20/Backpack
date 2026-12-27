@@ -411,7 +411,8 @@ make release
   apps / nav / list / keypad; hardware = vendored python-elgato-streamdeck (_vendor/StreamDeck, see VENDORED.md) over
   `libhidapi-libusb0`, udev rule 70-backpack-streamdeck.rules. 8-key decks have one key for Run and Stop. Home while an app
   covers the launcher calls windows.raiseLauncher(): it parks the frames on sway workspace `_bp_apps` (a fullscreen launcher
-  would hide the on-screen keyboard; `move position` pulls a parked frame back, so _apply does nothing then); the bar has "Back to <app>" and Home on the deck returns to it
+  would hide the on-screen keyboard; `move position` pulls a parked frame back, so _apply does nothing then; undo a frame's fullscreen
+  BEFORE moving it: sway 1.10.1 aborts otherwise, and the session with it); the bar has "Back to <app>" and Home on the deck returns to it
   (windows.showApps()). Without a deck: BACKPACK_DECK=dummy-15|dummy-6|dummy-32|dummy-plus|dummy-neo, and
   BACKPACK_DECK_SHOT=FILE.png saves the faces. Not tested on real hardware.
 - (output pane) runner._pane_text strips ANSI sequences and applies `\r` (a progress line replaces itself); a sequence cut at

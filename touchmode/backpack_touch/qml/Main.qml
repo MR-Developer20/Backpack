@@ -158,7 +158,8 @@ ApplicationWindow {
         target: runner
         // the status strip states facts in micro caps; the pane itself echoes the command line
         function onOutput(s) { win.runOut(s) }
-        function onLaunched(line) { win.runOut(line + "\n"); win.setRunState("LAUNCHED") }
+        // an app that is already open, behind the launcher, only comes forward itself: show the app windows
+        function onLaunched(line) { if (windows && windows.behind !== "") windows.showApps(); win.runOut(line + "\n"); win.setRunState("LAUNCHED") }
         function onStarted(cl) { win.setRunState("RUNNING"); win.runOut("$ " + cl + "\n") }
         function onFinished(code) { win.setRunState("EXIT " + code); win.runOut("\n[exit " + code + "]\n") }
         function onStopped() { win.setRunState("STOPPED"); win.runOut("\n[stopped]\n") }

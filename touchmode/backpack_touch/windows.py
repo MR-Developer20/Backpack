@@ -135,6 +135,7 @@ class Frame:
         self.bar_con = None        # its sway container id
         self.frame_con = None      # the floating container holding both
         self.dialogs = []          # container ids of the app's other windows
+        self.unfulled = False      # its fullscreen request at start has been undone
 
 
 class Windows(QObject):
@@ -222,6 +223,8 @@ class Windows(QObject):
                     f.bar.setProperty("active", f.app == cid or f.bar_con == cid)
                 if cid in (f.app, f.bar_con):
                     self._raise_dialogs(f)
+        elif change == "fullscreen_mode" and self._raised and con.get("fullscreen_mode") and cid in self._frames:
+            self._refit_parked(self._frames[cid])
         elif change == "title" and cid in self._frames and self._frames[cid].bar is not None:
             self._frames[cid].bar.setProperty("appTitle", con.get("name") or "")
 
@@ -323,6 +326,10 @@ class Windows(QObject):
         f.frame_con = parent["id"]
         bar_node = find_node(tree, bar_con) or {}
         self._deco = (bar_node.get("deco_rect") or {}).get("height") or self._deco
+        if self._raised:   # Home was pressed while the frame was made
+            self._park_frame(f)
+            swaymsg(f"{LAUNCHER} focus")
+            return
         self._apply(f)
         # a dialog that opened while the frame was made keeps the keyboard, and stays on top
         swaymsg(f"[con_id={f.dialogs[-1] if f.dialogs else f.app}] focus")
@@ -330,16 +337,19 @@ class Windows(QObject):
 
     def _settle(self, f, tries):
         """A program that asks for fullscreen while it is being framed (SDL games) takes the whole frame
-        there, or leaves the bar at half of it. Look again shortly after, and put both right."""
+        there, or leaves the bar at half of it. Look again shortly after, and put both right. Only the
+        first fullscreen is undone: a later one is the user's (F11, a video)."""
         if f.app not in self._frames or f.bar_con is None or self._raised:
             return
         tree = sway_get("get_tree") or {}
         full = [c for c in (f.app, f.frame_con) if (find_node(tree, c) or {}).get("fullscreen_mode")]
         bar = find_node(tree, f.bar_con) or {}
         height = (bar.get("rect") or {}).get("height", 0) + (bar.get("deco_rect") or {}).get("height", 0)
-        if full or abs(height - self._bar_h(f)) > 1:
-            if full:
-                swaymsg(*(f"[con_id={c}] fullscreen disable" for c in full))
+        if full and not f.unfulled:
+            f.unfulled = True
+            swaymsg(*(f"[con_id={c}] fullscreen disable" for c in full))
+            self._apply(f)
+        elif not full and abs(height - self._bar_h(f)) > 1:
             self._apply(f)
         if tries:
             QTimer.singleShot(700, lambda: self._settle(f, tries - 1))
@@ -355,6 +365,9 @@ class Windows(QObject):
                 self._pending = None
                 self._next_bar()
             self._parked.pop(f.frame_con, None)
+            for d in f.dialogs:   # one that outlives its app must not stay out of view
+                if d in self._parked:
+                    swaymsg(f"[con_id={d}] move container to workspace {json.dumps(self._parked.pop(d))}")
             if not self._frames:
                 self._raised = False   # nothing left behind the launcher
             self._update_behind()
@@ -477,7 +490,28 @@ class Windows(QObject):
         self._raised = True
         self._update_behind()
         for f in self._frames.values():
-            self._park([c for c in [f.frame_con or f.app, *f.dialogs] if c])
+            if f.frame_con is not None:   # else _assemble() parks it: the bar must find the app in place
+                self._park_frame(f)
+        swaymsg(f"{LAUNCHER} focus")
+
+    def _park_frame(self, f):
+        # sway (1.10.1) aborts when a container with a fullscreen child is moved to another workspace and back
+        cons = [f.frame_con, *f.dialogs]
+        swaymsg(*(f"[con_id={c}] fullscreen disable" for c in [f.app, *cons]))
+        self._park(cons)
+
+    def _refit_parked(self, f):
+        """A parked app asked for fullscreen; for one that names a monitor, sway takes the app out of its
+        frame and shows it over the launcher. Undo it and put the app back under its bar."""
+        swaymsg(f"[con_id={f.app}] fullscreen disable")
+        if f.frame_con is None or f.bar_con is None:
+            return
+        if f.frame_con not in find_ancestors(sway_get("get_tree") or {}, f.app):
+            mark = f"_bp_frame_{f.app}"
+            swaymsg(f"[con_id={f.bar_con}] mark --add {mark}",
+                    f"[con_id={f.app}] move window to mark {mark}",
+                    f"[con_id={f.bar_con}] unmark {mark}",
+                    f"[con_id={f.app}] border none")
         swaymsg(f"{LAUNCHER} focus")
 
     def _update_behind(self):
@@ -497,10 +531,14 @@ class Windows(QObject):
     @Slot()
     def showApps(self):
         self._raised = False
-        for c, name in self._parked.items():   # in the order they were parked: a dialog lands above its app
-            swaymsg(f"[con_id={c}] move container to workspace {json.dumps(name)}")
+        for f in self._frames.values():   # a dialog after its app: the last one moved lands on top
+            for c in (f.frame_con, *f.dialogs):
+                if c in self._parked:
+                    swaymsg(f"[con_id={c}] move container to workspace {json.dumps(self._parked[c])}")
         self._parked = {}
         self._apply_all()
+        for f in self._frames.values():
+            QTimer.singleShot(500, lambda f=f: self._settle(f, 0))
         if self._frames:
             f = list(self._frames.values())[-1]
             swaymsg(f"[con_id={f.dialogs[-1] if f.dialogs else f.app}] focus")
