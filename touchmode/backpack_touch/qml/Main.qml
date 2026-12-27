@@ -124,7 +124,7 @@ ApplicationWindow {
     function syncPane() {   // on every tool change: park the running tool's output, show the new tool's
         var id = tool ? tool.id : ""
         if (id === paneToolId) return
-        if (paneToolId !== "" && paneToolId === runToolId) { runSaved = output.text; runSavedState = runState }
+        if (paneToolId !== "" && paneToolId === runToolId) { output.flush(); runSaved = output.text; runSavedState = runState }
         if (id !== "" && id === runToolId) { output.clear(); output.append(runSaved); output.toEnd(); runState = runSavedState }
         else { output.clear(); runState = "" }
         paneToolId = id

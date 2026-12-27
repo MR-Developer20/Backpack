@@ -419,7 +419,8 @@ make release
   the end of a read is held back. Every QML Text is `textFormat: Text.PlainText` (tool output, SSIDs and file names are not
   markup). The running tool's pid is kept in a file so that `backpack-touch` can stop a tool left over when the launcher
   died; sway.config starts the launcher in a loop, so a crash brings it back after 2 s and windows._adopt_leftovers()
-  frames the apps that were open. OutputPane: `follow` keeps it at the end until someone scrolls up; the text is re-assigned
+  frames the apps that were open. OutputPane: `follow` keeps it at the end until someone scrolls up; output that arrives
+  during a scroll gesture is held back (`held`) until it ends, else fast output outruns the wheel; the text is re-assigned
   every 1 MB because TextEdit keeps insert/remove for undo, without limit.
 - (manifest checks) Arg type `fixed` = a word that is always emitted and has no form field. Hook 0150-check-tools fails the
   ISO build when a manifest command is missing from the image.

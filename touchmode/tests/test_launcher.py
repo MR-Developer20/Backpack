@@ -382,7 +382,11 @@ class Launcher(unittest.TestCase):
         pane = self.items(lambda it: it.objectName() == "outputPane")[0]
         flick = next(i for i in self.items(lambda it: it.inherits("QQuickFlickable")) if i.parentItem() == pane)
         left = lambda: flick.property("contentHeight") - flick.height() - flick.property("contentY")
-        add = lambda n=1: QMetaObject.invokeMethod(pane, "append", Q_ARG("QVariant", "line\n" * n))
+        self.added = 0
+
+        def add(n=1):
+            self.added += n
+            QMetaObject.invokeMethod(pane, "append", Q_ARG("QVariant", "line\n" * n))
 
         def lines(ms):
             for _ in range(ms // 100):
@@ -418,7 +422,7 @@ class Launcher(unittest.TestCase):
                                  Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
                 ev.setTimestamp(int(time.monotonic() * 1000))   # Qt ignores a second notch at the same time
                 QGuiApplication.sendEvent(self.win, ev)
-                add()
+                add(3)   # taller than the wheel gets in this time, whatever the font
                 QTest.qWait(40)
         wheel(1, 6)
         lines(500)
@@ -426,6 +430,7 @@ class Launcher(unittest.TestCase):
         wheel(-1, 40)
         lines(1500)
         self.assertLess(left(), 2)
+        self.assertEqual(pane.property("text").count("line"), self.added)   # nothing that waited is lost
         QMetaObject.invokeMethod(pane, "clear")
 
     def test_ssid_is_shown_literally(self):
