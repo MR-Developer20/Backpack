@@ -70,13 +70,13 @@ def parse_dmidecode_memory(text):
         k, _, v = line.strip().partition(":")
         cur[k.strip()] = v.strip()
     out = []
+    clean = lambda s: "" if s.lower() in ("", "unknown", "not specified", "undefined", "none") else s
     for m in mods:
         size = m.get("Size", "")
         if not size or size.startswith("No Module") or size in ("Unknown", "0 MB"):
             continue
-        speed = m.get("Configured Memory Speed") or m.get("Speed") or ""
-        clean = lambda s: "" if s.lower() in ("", "unknown", "not specified", "undefined", "none") else s
-        out.append({"size": size, "type": clean(m.get("Type", "")), "speed": clean(speed),
+        speed = clean(m.get("Configured Memory Speed", "")) or clean(m.get("Speed", ""))
+        out.append({"size": size, "type": clean(m.get("Type", "")), "speed": speed,
                     "manufacturer": clean(m.get("Manufacturer", "")), "part": clean(m.get("Part Number", "")),
                     "slot": clean(m.get("Locator", ""))})
     return out
@@ -193,7 +193,8 @@ class SysMonitor(QObject):
     @Property(str, constant=True)
     def cpuCores(self):
         c, t = self._cpu_info["cores"], self._cpu_info["threads"]
-        return f"{c} cores, {t} threads" if t != c else f"{c} cores"
+        cores = f"{c} core" + ("" if c == 1 else "s")
+        return f"{cores}, {t} threads" if t != c else cores
 
     @Property("QVariantList", notify=hardwareChanged)
     def memModules(self):

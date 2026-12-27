@@ -15,10 +15,11 @@ while [ $# -gt 0 ]; do
 done
 [ -f "$ISO" ] || { echo "missing ISO: $ISO" >&2; exit 2; }
 pass=0; fail=0
-check() { # check TAG EXPECT
-  if grep -q "$2" "$ROOT/build/logs/serial-$1.log" && grep -q BACKPACK-SELFTEST-DONE "$ROOT/build/logs/serial-$1.log"; then
+check() { # check TAG EXPECT   right after a boot: its exit status (3 = missing tools, failed units, no GUI) counts
+  local rc=$?
+  if [ $rc = 0 ] && grep -q "$2" "$ROOT/build/logs/serial-$1.log" && grep -q BACKPACK-SELFTEST-DONE "$ROOT/build/logs/serial-$1.log"; then
     echo "PASS $1: $2 ($(grep -o 'HOME-MOUNT: .*' "$ROOT/build/logs/serial-$1.log"))"; pass=$((pass+1))
-  else echo "FAIL $1: expected $2"; grep -E 'PERSIST|HOME-MOUNT|STATE' "$ROOT/build/logs/serial-$1.log" | head -n 4; fail=$((fail+1)); fi
+  else echo "FAIL $1: expected $2, test-qemu.sh exit $rc"; grep -aE '^(PERSIST|HOME-MOUNT|STATE|MISSING|FAILED-UNIT|LIVE-USER|GUI-SESSION|TOUCH-SESSION)' "$ROOT/build/logs/serial-$1.log" | head -n 12; fail=$((fail+1)); fi
 }
 for fw in bios uefi; do
   U=""; [ $fw = uefi ] && U="--uefi"

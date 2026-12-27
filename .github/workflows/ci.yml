@@ -19,12 +19,14 @@ jobs:
         run: |
           for f in scripts/*.sh tools/*/*.sh live/auto/* live/config/hooks/normal/*.chroot; do [ -f "$f" ] || continue; sh -n "$f" || bash -n "$f"; done
           python3 -m py_compile touchmode/backpack_touch/*.py scripts/*.py
-      - name: Stream Deck support (dummy deck, offscreen Qt)
+      - name: launcher tests (offscreen Qt, dummy Stream Deck)
         run: |
           sudo apt-get update -q >/dev/null && sudo apt-get install -y -q libegl1 libxkbcommon0 >/dev/null
           pip install -q PySide6==6.8.2 pyyaml
           QT_QPA_PLATFORM=offscreen BACKPACK_MANIFEST=manifest/tools.yaml PYTHONPATH=touchmode \
             python3 -m unittest discover -s touchmode/tests -v
+      - name: mkusb.sh against images and loop devices
+        run: sudo scripts/test-mkusb.sh
       - name: touch-mode deb builds
         run: scripts/build-touchmode-deb.sh && dpkg-deb -I live/config/packages.chroot/backpack-touch_*.deb | head -5
       - name: usb-writer deb builds
@@ -43,7 +45,7 @@ jobs:
           go-version: "1.24.7"
           cache-dependency-path: tools/usb-writer/app/go.sum
       - name: writer + persistence formatter tests (checked with e2fsck)
-        run: go vet ./flash && go test -short ./flash
+        run: go vet ./flash ./update && go test -short ./flash ./update
       - name: write a real block device (loop device, as root)
         run: |
           truncate -s 1G "$RUNNER_TEMP/disk.img"
@@ -52,7 +54,7 @@ jobs:
           sudo BACKPACK_TEST_LOOP="$LOOP" "$RUNNER_TEMP/flash.test" -test.run LoopDevice -test.v
           sudo losetup -d "$LOOP"
       - name: cross-compile checks
-        run: GOOS=windows go vet ./flash && GOOS=darwin go vet ./flash
+        run: GOOS=windows go vet ./flash ./update . && GOOS=darwin go vet ./flash ./update
 
   usb-writer-app-macos:
     runs-on: macos-latest

@@ -85,7 +85,7 @@ class Driving(unittest.TestCase):
         cls.deck = D.Deck(tools, cls.runner, cls.system)
         props = dict(manifest=M.Manifest(tools), runner=cls.runner, system=cls.system, wifi=Wifi(), settings=Settings(),
                      deck=cls.deck, sysmon=SysMonitor(), demoTool="", demoWifi=False, demoSettings=False,
-                     demoSection="", demoMonitor=False, demoAsk="", demoWifiSelect="")
+                     demoSection="", demoMonitor=False, demoAsk="", demoWifiSelect="", windows=None)
         cls.props = props   # the context objects must outlive this method
         for k, v in props.items():
             ctx.setContextProperty(k, v)
@@ -203,6 +203,24 @@ class Driving(unittest.TestCase):
         self.assertEqual(self.win.property("section"), "data")
 
     # ---------------------------------------------------------------- regressions (review 2026-12-08)
+    def test_home_over_an_app_shows_the_launcher_then_the_app(self):
+        class Apps:   # windows.Windows
+            up, calls = False, []
+            def covered(self): return not self.up
+            def raised(self): return self.up
+            def raiseLauncher(self): self.up = True; self.calls.append("launcher")
+            def showApps(self): self.up = False; self.calls.append("app")
+        apps, saved = Apps(), self.deck._windows
+        self.assertEqual(self.deck.screen(), "apps")
+        self.deck._windows = apps
+        try:
+            self.press("home")
+            self.assertEqual(apps.calls, ["launcher"])
+            self.press("home")
+            self.assertEqual(apps.calls, ["launcher", "app"])
+        finally:
+            self.deck._windows = saved
+
     def test_tap_does_not_select_all(self):
         """A finger or mouse in an address field leaves its text alone; only deck focus selects it."""
         self.open_tool("nmap")

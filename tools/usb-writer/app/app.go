@@ -218,35 +218,9 @@ func (a *App) runElevated(r WriteRequest) {
 	ended := false
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go func() { // follow the status file
+	go func() {
 		defer wg.Done()
-		f, err := os.Open(status)
-		if err != nil {
-			return
-		}
-		defer f.Close()
-		rd := bufio.NewReader(f)
-		var part string
-		for {
-			line, err := rd.ReadString('\n')
-			part += line
-			if err == nil {
-				var e flash.Event
-				if json.Unmarshal([]byte(part), &e) == nil {
-					ended = ended || e.End
-					a.emit(e)
-				}
-				part = ""
-				continue
-			}
-			select {
-			case <-done:
-				if line == "" {
-					return
-				}
-			case <-time.After(150 * time.Millisecond):
-			}
-		}
+		follow(status, done, func(e flash.Event) { ended = ended || e.End; a.emit(e) })
 	}()
 	cancelled, err := elevate(exe, args, output)
 	close(done)
@@ -269,6 +243,38 @@ func (a *App) runElevated(r WriteRequest) {
 			msg += " (" + err.Error() + ")"
 		}
 		a.emit(flash.Event{Error: msg, End: true})
+	}
+}
+
+// follow passes on the events the worker appends to the status file, until done is closed and
+// everything written before that is read: the worker's last events carry the result.
+func follow(path string, done <-chan struct{}, emit func(flash.Event)) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	rd := bufio.NewReader(f)
+	part, finished := "", false
+	for {
+		line, err := rd.ReadString('\n')
+		part += line
+		if err == nil {
+			var e flash.Event
+			if json.Unmarshal([]byte(part), &e) == nil {
+				emit(e)
+			}
+			part = ""
+			continue
+		}
+		if finished {
+			return
+		}
+		select {
+		case <-done:
+			finished = true // read once more: its last events may have come in since the read above
+		case <-time.After(150 * time.Millisecond):
+		}
 	}
 }
 

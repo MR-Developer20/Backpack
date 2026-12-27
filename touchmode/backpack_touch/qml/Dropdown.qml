@@ -23,12 +23,12 @@ ComboBox {
         property var option
         property color ink: Theme.text
         spacing: Theme.s(2)
-        Text {
+        Text { textFormat: Text.PlainText
             width: parent.width
             text: option ? option.label : ""; color: ink; elide: Text.ElideRight
             font.family: Theme.fontSans; font.pixelSize: Theme.fontSize
         }
-        Text {   // `command` type: regular, untracked, never uppercased
+        Text { textFormat: Text.PlainText   // `command` type: regular, untracked, never uppercased
             width: parent.width
             visible: !!option && !!option.command
             text: option && option.command ? option.command : ""; color: Theme.muted; elide: Text.ElideRight

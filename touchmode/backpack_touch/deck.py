@@ -128,6 +128,7 @@ class Deck(QObject):
         self._sections = [sid for sid, _, cats in SECTIONS if any(t["category"] in cats for t in tools)]
         self._runner, self._system = runner, system
         self._window = None
+        self._windows = None
         self._deck = None
         self._layout = None
         self._name = ""
@@ -140,6 +141,7 @@ class Deck(QObject):
         self._kpage = 0
         self._editing = None          # the address field the keypad types into
         self._last_focus = None
+        self._last_rect = None        # scene rect of the control the deck focused last
         self._last_role = None
         self._faces = []              # what each key shows now (dicts)
         self._sent = {}               # key -> face last written, so only changed keys are redrawn
@@ -184,12 +186,14 @@ class Deck(QObject):
             QTimer.singleShot(0, self.focusSheet)
         self.refresh()
 
-    def attach(self, window):
-        """Start: watch the launcher window's focus and look for a deck."""
+    def attach(self, window, windows=None):
+        """Start: watch the launcher window's focus and look for a deck. `windows` frames the app
+        windows (windows.py): it brings the launcher in front of them."""
         self._window = window
+        self._windows = windows
         window.activeFocusItemChanged.connect(self._on_focus)
-        self._hotplug()
         self._scan.start()
+        self._hotplug()   # stops the scan again when there is no libhidapi
 
     def stop(self):
         self._close()
@@ -211,6 +215,8 @@ class Deck(QObject):
                 # still plugged in AND still open: the library closes the device after a read error
                 if self._deck.connected() and self._deck.is_open():
                     return
+            except TypeError:
+                return   # the dummy transport: its is_open is a bool, not a method; never unplugged
             except Exception:
                 pass
             self._close()
@@ -249,7 +255,8 @@ class Deck(QObject):
             if d.dial_count():
                 d.set_dial_callback(lambda deck, i, ev, v: self._dialSig.emit(i, ev.name, int(v)))
             if d.is_touch() and d.TOUCHSCREEN_PIXEL_WIDTH:
-                d.set_touchscreen_callback(lambda deck, ev, v: self._touchSig.emit(int((v or {}).get("x", 0))))
+                # a tap (short or long) presses the dial it is over; a swipe is not a press
+                d.set_touchscreen_callback(lambda deck, ev, v: ev.name != "DRAG" and self._touchSig.emit(int((v or {}).get("x", 0))))
             self.connectedChanged.emit()
             self._poll.start()
             self.refresh()
@@ -275,11 +282,16 @@ class Deck(QObject):
         self._hold.stop()
         self._pressed = self._pressed_action = None
         if d is not None:
-            try:
-                d.reset()
-                d.close()
-            except Exception:
-                pass
+            # the callbacks hold this QObject: without this the reader thread, ending after us at
+            # quit, drops the last reference and destroys it (and its timers) on the wrong thread
+            d.set_key_callback(None)
+            d.set_dial_callback(None)
+            d.set_touchscreen_callback(None)
+            for step in (d.reset, d.close):   # close even when reset fails, or the reader thread
+                try:                          # keeps the device claimed and it can never be reopened
+                    step()
+                except Exception:
+                    pass
             self._name = ""
             self.connectedChanged.emit()
 
@@ -346,6 +358,18 @@ class Deck(QObject):
         walk(scope)
         return out
 
+    def _closest(self, items):
+        """The control nearest to where focus last was, else the first one."""
+        c = self._last_rect
+        if c is None:
+            return self._first(items)
+
+        def dist(it):   # edge to edge; a row up or down counts four times a step sideways
+            r = scene_rect(it)
+            return (max(r.left() - c.right(), 0, c.left() - r.right())
+                    + 4 * max(r.top() - c.bottom(), 0, c.top() - r.bottom()))
+        return min(items, key=dist)
+
     def _current(self, items):
         it = self._focus_item()
         while it is not None:
@@ -360,17 +384,46 @@ class Deck(QObject):
         return min(items, key=lambda it: (round(scene_rect(it).top() / 8), scene_rect(it).left()))
 
     @staticmethod
-    def _neighbour(cur, items, d):
-        """The control an arrow moves to. Up/down: the nearest row in that direction; in it, the
-        control under this one (most of this one's width over it: a grid, a column), else the row's
-        first control (a form: from a field down to Run). Left/right: the nearest on the same row."""
+    def _flickables(it):
+        """The Flickables around `it`, innermost first."""
+        out, p = [], it.parentItem()
+        while p is not None:
+            if p.inherits("QQuickFlickable"):
+                out.append(p)
+            p = p.parentItem()
+        return out
+
+    @classmethod
+    def _neighbour(cls, cur, items, d):
+        """Where an arrow goes, scroll areas considered: first inside the innermost Flickable around
+        this control (what is scrolled out of view comes before what lies under it), then outside it,
+        where only controls in view count (their rows lie under other controls when scrolled out)."""
+        ptr = lambda o: getCppPointer(o)[0]
+        own = cls._flickables(cur)
+        around = {ptr(f) for f in own}
+        pool = []   # (item, its rect as far as it is in view from here, the Flickables around it)
+        for it in items:
+            r, flicks = scene_rect(it), cls._flickables(it)
+            for f in flicks:
+                if ptr(f) not in around:
+                    r = r.intersected(scene_rect(f))
+            if not r.isEmpty() and not same(it, cur):
+                pool.append((it, r, {ptr(f) for f in flicks}))
+        for f in own:
+            t = cls._nearest(cur, [(it, r) for it, r, fl in pool if ptr(f) in fl], d)
+            if t is not None:
+                return t
+        return cls._nearest(cur, [(it, r) for it, r, _ in pool], d)
+
+    @staticmethod
+    def _nearest(cur, items, d):
+        """Up/down: the nearest row in that direction; in it, the control under this one (most of
+        this one's width over it: a grid, a column), else the row's first control (a form: from a
+        field down to Run). Left/right: the nearest on the same row."""
         cr = scene_rect(cur)
         cc = cr.center()
         cands = []
-        for it in items:
-            if same(it, cur):
-                continue
-            r = scene_rect(it)
+        for it, r in items:
             c = r.center()
             if d in ("up", "down"):
                 primary = (c.y() - cc.y()) * (1 if d == "down" else -1)
@@ -379,9 +432,8 @@ class Deck(QObject):
                     cands.append((primary, r, it, gap))
             else:
                 primary = (c.x() - cc.x()) * (1 if d == "right" else -1)
-                gap = max(0.0, r.top() - cr.bottom(), cr.top() - r.bottom())
-                if primary > 2 and gap <= cr.height() / 2:   # left/right stays on its row
-                    cands.append((primary + gap * 3 + abs(c.y() - cc.y()) * 0.5, r, it, gap))
+                if primary > 2 and r.top() < cr.bottom() and r.bottom() > cr.top():   # left/right stays on its row
+                    cands.append((primary + abs(c.y() - cc.y()) * 0.5, r, it, 0.0))
         if not cands:
             return None
         if d in ("left", "right"):
@@ -423,6 +475,7 @@ class Deck(QObject):
         finally:
             self._deck_focus = False
         self._reveal(it)
+        self._last_rect = scene_rect(it)
         if open_lists and role_of(it) == "dropdown" and not prop(it, "deckListOpen"):
             QMetaObject.invokeMethod(it, "deckOpenList")
         self.refresh()
@@ -454,7 +507,13 @@ class Deck(QObject):
         """Bring the launcher to the front when another window (a terminal, a GUI tool) has focus:
         Qt only delivers keys and shows focus in the active window."""
         w = self._window
-        if w is None or w.isActive():
+        if w is None:
+            return
+        if self._windows is not None and self._windows.covered():
+            self._windows.raiseLauncher()   # focus alone leaves it hidden behind the app
+            w.requestActivate()
+            return
+        if w.isActive():
             return
         if os.environ.get("SWAYSOCK") and shutil.which("swaymsg"):
             from .windows import LAUNCHER
@@ -469,7 +528,9 @@ class Deck(QObject):
         if not items:
             return
         cur = self._current(items)
-        target = self._first(items) if cur is None else self._neighbour(cur, items, d)
+        # focus lost (its control was disabled or hidden: Run while a tool runs, a button that turned
+        # into its confirm question): go on from where it was, not from the top of the screen
+        target = self._closest(items) if cur is None else self._neighbour(cur, items, d)
         if target is not None:
             self._focus(target)
 
@@ -554,12 +615,16 @@ class Deck(QObject):
         if tok == "run":
             if not tool:
                 return {"kind": "blank"}, None
+            if running and prop(self._window, "runHere") and "stop" not in self._grid("nav"):
+                return self._face("stop", screen, apps_iter, page, pages)   # 8 keys: Run turns into Stop
             word = "Open" if tool.get("gui") or tool.get("section") == "extra" else "Run"
-            return {"kind": "icon", "icon": "run", "label": word, "fill": True, "color": acc, "dim": running}, tok
+            return {"kind": "icon", "icon": "run", "label": word, "fill": True, "color": acc,
+                    "dim": not prop(self._window, "canRun")}, tok
         if tok == "stop":
             if not tool or tool.get("section") == "extra":
                 return {"kind": "blank"}, None
-            return {"kind": "icon", "icon": "stop", "label": "Stop", "color": K.SIGNAL, "dim": not running}, tok
+            return {"kind": "icon", "icon": "stop", "label": "Stop", "color": K.SIGNAL,
+                    "dim": not (running and prop(self._window, "runHere"))}, tok
         if tok == "title":
             if tool:
                 return {"kind": "app", "label": tool["name"], "sub": CATEGORY_LABELS.get(tool["category"], ""),
@@ -744,7 +809,9 @@ class Deck(QObject):
         if isinstance(a, tuple):
             a, arg = a
         self._last_act = time.monotonic()
-        self._activate()
+        raised = self._windows is not None and self._windows.raised()   # before _activate() raises it
+        if a != "keyboard":   # the on-screen keyboard types into the window that has focus: leave it there
+            self._activate()
         screen = self.screen()
         fi = self._focus_item()
         role = role_of(fi)
@@ -752,9 +819,13 @@ class Deck(QObject):
             self._editing = None
             self.request.emit("tool", arg)
             QTimer.singleShot(120, self.focusToolPane)
+        elif a == "home" and screen == "apps" and raised:
+            self._windows.showApps()   # Home once more, at home already: back to the app window
         elif a in ("home", "settings", "run", "stop", "keyboard"):
             if a in ("home", "settings"):
                 self._editing = None
+                if screen == "list":   # else the open list stays on top of the sheet
+                    self._send_key(Qt.Key.Key_Escape)
             self.request.emit(a, "")
         elif a == "section":
             if self._sections:
@@ -781,12 +852,12 @@ class Deck(QObject):
                 self._move(a)
         elif a == "select":
             scope, skip = self._scope()
-            if screen != "list" and not self._inside(fi, scope, skip):
-                # focus is behind the open sheet (or nowhere): Select moves it into the sheet instead
-                # of pressing what the sheet covers
-                items = self._focusables(scope, skip)
+            items = [] if screen == "list" else self._focusables(scope, skip)
+            if screen != "list" and self._current(items) is None:
+                # focus is behind the open sheet, or its control is gone or disabled: Select moves it
+                # into the sheet (to the nearest control) instead of pressing what is covered
                 if items:
-                    self._focus(self._first(items))
+                    self._focus(self._closest(items) if fi is None or (self._inside(fi, scope, skip) and not same(fi, scope)) else self._first(items))
             elif screen == "list":
                 self._send_key(Qt.Key.Key_Return, "\r")
             elif role == "text":

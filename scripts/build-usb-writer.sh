@@ -32,7 +32,7 @@ Section: admin
 Priority: optional
 Architecture: all
 Maintainer: Backpack Live <backpack@localhost>
-Depends: python3, python3-gi, gir1.2-gtk-4.0, pkexec | policykit-1, udisks2, util-linux, fdisk, e2fsprogs, coreutils
+Depends: python3, python3-gi, gir1.2-gtk-4.0 (>= 4.10), pkexec | policykit-1, udisks2, util-linux, fdisk, e2fsprogs, coreutils
 Recommends: parted
 Description: Backpack Live USB writer
  GTK front-end that writes the Backpack Live ISO to a USB drive and adds an

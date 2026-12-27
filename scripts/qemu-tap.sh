@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; SOCK="${QEMU_MON:-$ROOT/build/qemu-mon
 MODE=mon; [ "${1:-}" = "--sway" ] && { MODE=sway; shift; }
 X=$1; Y=$2; W=${3:-1280}; H=${4:-800}
 if [ $MODE = sway ]; then
-  "$ROOT/scripts/qemu-serial.sh" "swaymsg seat - cursor set $X $Y; swaymsg seat - cursor press button1; swaymsg seat - cursor release button1" >/dev/null
+  "$ROOT/scripts/qemu-serial.sh" "export SWAYSOCK=\$(ls -t /run/user/1000/sway-ipc.* | head -1); swaymsg seat - cursor set $X $Y; swaymsg seat - cursor press button1; swaymsg seat - cursor release button1" >/dev/null
   sleep 0.5; exit 0
 fi
 ax=$(( X * 32767 / W )); ay=$(( Y * 32767 / H ))

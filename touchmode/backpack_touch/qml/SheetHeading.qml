@@ -12,13 +12,13 @@ ColumnLayout {
     spacing: Theme.space1
     RowLayout {
         Layout.fillWidth: true
-        Text {
+        Text { textFormat: Text.PlainText
             text: heading.text
             color: Theme.muted; font.family: Theme.fontSans; font.pixelSize: Theme.labelFont; font.bold: true
             font.letterSpacing: Theme.labelFont * 0.14; font.capitalization: Font.AllUppercase
         }
         Item { Layout.fillWidth: true }
-        Text {
+        Text { textFormat: Text.PlainText
             visible: heading.value !== ""
             text: heading.value
             color: heading.valueColor; font.family: Theme.fontSans; font.pixelSize: Theme.fontSize; font.bold: true

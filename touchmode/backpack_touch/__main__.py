@@ -80,15 +80,15 @@ def main():
     ctx.setContextProperty("demoWifiSelect", os.environ.get("BACKPACK_DEMO_WIFI_SELECT", ""))   # an SSID to select
     app.aboutToQuit.connect(runner.stop)
     app.aboutToQuit.connect(deck.stop)
+    windows = Windows(engine)   # frames app windows (WindowBar.qml); needs sway, so not in screenshot runs
+    ctx.setContextProperty("windows", windows)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).parent / "qml" / "Main.qml")))
     if not engine.rootObjects():
         sys.exit(1)
     system.watchInput(engine.rootObjects()[0])   # touch vs mouse, for the on-screen keyboard
     shot = os.environ.get("BACKPACK_SCREENSHOT")
     if not shot or os.environ.get("BACKPACK_DECK"):
-        deck.attach(engine.rootObjects()[0])
-    windows = Windows(engine)   # frames app windows (WindowBar.qml); needs sway, so not in screenshot runs
-    ctx.setContextProperty("windows", windows)
+        deck.attach(engine.rootObjects()[0], windows)
     if shot:  # test hook: grab the window after the demo has run, then exit
         root = engine.rootObjects()[0]
         root.setVisibility(QQuickWindow.Windowed)
@@ -100,6 +100,7 @@ def main():
         QTimer.singleShot(int(os.environ.get("BACKPACK_SCREENSHOT_DELAY", "6000")), grab)
     else:
         windows.start()
+        windows.watch(engine.rootObjects()[0])
     sys.exit(app.exec())
 
 

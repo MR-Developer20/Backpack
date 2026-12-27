@@ -74,6 +74,9 @@ def preview(command, values, placeholders=False):
             if v in (True, "true", 1, "1"):
                 parts.append(a["flag"])
             continue
+        if t == "fixed":
+            parts.append(shlex.quote(a["default"]))
+            continue
         s = "" if v is None else str(v).strip()
         if placeholders:
             quoted = "<" + name + ">"          # the action's shape: every value is a slot
@@ -115,7 +118,8 @@ def interfaces(kind="any", net_dir=None):
     out = []
     for n in names:
         d = os.path.join(net_dir, n)
-        if n == "lo" or _read(os.path.join(d, "type")) == "772":   # loopback
+        # loopback, or a control file rather than an interface (bonding_masters)
+        if n == "lo" or not os.path.isdir(d) or _read(os.path.join(d, "type")) == "772":
             continue
         if _read(os.path.join(d, "type")) == "803":                 # ARPHRD_IEEE80211_RADIOTAP
             k = "monitor"
@@ -165,16 +169,19 @@ def build_argv(command, values):
             if v in (True, "true", 1, "1"):
                 argv.append(a["flag"])
             continue
+        if t == "fixed":
+            argv.append(a["default"])
+            continue
         if v is None or str(v).strip() == "":
             if a["required"]:
-                return None, f"'{name}' is required"
+                return None, f"'{a.get('label', name)}' is required"   # as the form names it
             continue
         s = str(v).strip()
         if t == "int":
             try:
                 int(s)
             except ValueError:
-                return None, f"'{name}' must be a number"
+                return None, f"'{a.get('label', name)}' must be a number"
         if a["flag"]:
             if a["sep"] == "":
                 argv.append(a["flag"] + s)

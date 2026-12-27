@@ -1,2 +1,11 @@
 #!/bin/sh
-exec python3 -m backpack_touch "$@"
+# Not exec: when the launcher goes away without quitting (sway ended, a crash), the tool it was
+# running leads its own session and would run on, maybe as root. Stop it here.
+python3 -m backpack_touch "$@"
+code=$?
+f="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/backpack-tool.pid"
+if [ -s "$f" ] && read -r pid < "$f"; then
+	sudo -n kill -TERM -- "-$pid" 2>/dev/null || kill -s TERM -- "-$pid" 2>/dev/null
+	rm -f "$f"
+fi
+exit $code

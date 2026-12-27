@@ -18,6 +18,7 @@ func fakeISO(t *testing.T, sectors uint32, fill byte) string {
 	b := bytes.Repeat([]byte{fill}, int(sectors)*512)
 	copy(b[16*2048:], "\x01CD001")
 	copy(b[16*2048+40:], "BACKPACK_LIVE                   ")
+	binary.LittleEndian.PutUint32(b[16*2048+80:], sectors/4) // volume size in 2048-byte blocks
 	for i := 446; i < 512; i++ {
 		b[i] = 0
 	}
@@ -184,5 +185,73 @@ func TestInspectISO(t *testing.T) {
 		if e := InspectISO(p).Error; !strings.Contains(e, want) {
 			t.Errorf("%q: got %q, want it to mention %q", head, e, want)
 		}
+	}
+}
+
+func usbImage(t *testing.T, size int64) string {
+	img := filepath.Join(t.TempDir(), "usb.img")
+	f, err := os.Create(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Truncate(size)
+	f.Close()
+	return img
+}
+
+// With room on the drive persistence starts 1 GiB after the image, so a larger release fits later.
+func TestHeadroomLetsAnUpdateGrow(t *testing.T) {
+	img := usbImage(t, 4<<30)
+	nop := func(Event) {}
+	if err := Run(Options{ISO: fakeISO(t, 40000, 1), Device: img, Persist: 200 << 20}, nop); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(Options{ISO: fakeISO(t, 400000, 2), Device: img, Keep: true}, nop); err != nil {
+		t.Fatalf("larger update: %v", err)
+	}
+}
+
+// The first bytes an update writes carry the persistence entry: cut off anywhere, it can be repeated.
+func TestInterruptedUpdateKeepsPersistenceFindable(t *testing.T) {
+	img := usbImage(t, 1<<30)
+	if err := Run(Options{ISO: fakeISO(t, 40000, 1), Device: img, Persist: 100 << 20}, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	iso := fakeISO(t, 38000, 2)
+	func() {
+		defer func() { recover() }()
+		Run(Options{ISO: iso, Device: img, Keep: true}, func(e Event) {
+			if e.Phase == "image" && e.Done > 0 {
+				panic("unplugged") // after the first chunk
+			}
+		})
+	}()
+	f, _ := os.Open(img)
+	_, ok := FindPersistence(f)
+	f.Close()
+	if !ok {
+		t.Fatal("persistence partition lost")
+	}
+	if err := Run(Options{ISO: iso, Device: img, Keep: true}, func(Event) {}); err != nil {
+		t.Fatalf("repeat: %v", err)
+	}
+}
+
+func TestRefusedBeforeWriting(t *testing.T) {
+	img := usbImage(t, 1<<30)
+	iso := fakeISO(t, 40000, 1)
+	if err := Run(Options{ISO: iso, Device: img, Persist: 8}, func(Event) {}); err == nil || !strings.Contains(err.Error(), "too small") {
+		t.Fatalf("8 bytes of persistence: %v", err)
+	}
+	os.Truncate(iso, 20000*512) // a download that stopped half way
+	if err := Run(Options{ISO: iso, Device: img}, func(Event) {}); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("truncated image: %v", err)
+	}
+	b := make([]byte, 512)
+	f, _ := os.Open(img)
+	f.ReadAt(b, 0)
+	f.Close()
+	if !bytes.Equal(b, make([]byte, 512)) {
+		t.Fatal("something was written")
 	}
 }

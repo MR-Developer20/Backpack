@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 
@@ -19,6 +20,12 @@ func findDefaultISO() *flash.ISOInfo {
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		dirs = append(dirs, filepath.Join(home, "Downloads"), filepath.Join(home, "Desktop"), home)
+	}
+	// under sudo $HOME is root's: also look where the calling user keeps downloads
+	if u := os.Getenv("SUDO_USER"); u != "" && os.Geteuid() == 0 {
+		if usr, err := user.Lookup(u); err == nil {
+			dirs = append(dirs, filepath.Join(usr.HomeDir, "Downloads"), filepath.Join(usr.HomeDir, "Desktop"), usr.HomeDir)
+		}
 	}
 	if d := xdgDownloads(); d != "" {
 		dirs = append(dirs, d)

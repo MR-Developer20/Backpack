@@ -179,7 +179,7 @@ class Frames(unittest.TestCase):
             p.stop()
 
     def test_frame_closing_while_its_bar_is_pending_frames_the_next(self):
-        a, b = W.Frame(1, 100, (0, 0), False), W.Frame(2, 200, (0, 0), False)
+        a, b = W.Frame(1, 100, (0, 0)), W.Frame(2, 200, (0, 0))
         self.w._frames = {1: a, 2: b}
         self.w._queue = [a, b]
         self.w._next_bar()
@@ -189,15 +189,136 @@ class Frames(unittest.TestCase):
         self.assertIsNotNone(b.bar)
         b.bar.show.assert_called_once()
 
-    def test_apply_skips_a_frame_whose_bar_went_away(self):
-        f = W.Frame(1, 100, (0, 0), False)
+    def test_closing_the_bar_closes_the_app(self):
+        f = W.Frame(1, 100, (0, 0))
         f.frame_con, f.bar_con, f.bar = 10, 11, mock.MagicMock()
         self.w._frames = {1: f}
         self.w._closed(11)   # the bar's own window closed
         self.assertIsNone(f.bar)
         self.w._apply(f, {"x": 0, "y": 0, "width": 1280, "height": 800})
-        self.w._apply_all()
-        self.sway.assert_not_called()
+        self.w._apply_all()   # nothing to place without a bar
+        self.sway.assert_called_once_with("[con_id=1] kill")
+
+    def test_a_second_window_is_framed_once_the_first_closed(self):
+        f = W.Frame(1, 100, (0, 0))
+        self.w._frames = {1: f}
+        second = {"id": 5, "pid": 100, "type": "con", "app_id": "app", "geometry": {"width": 300, "height": 200}}
+        self.w._new(second)
+        self.assertEqual(f.dialogs, [5])
+        self.w._closed(1)
+        with mock.patch.object(W, "sway_get", return_value={"id": 0, "floating_nodes": [dict(second, type="floating_con")]}):
+            with mock.patch.object(self.w, "_workspace", return_value={"x": 0, "y": 0, "width": 1280, "height": 800}):
+                self.w._adopt(100)
+        self.assertIn(5, self.w._frames)
+
+    def test_bar_is_never_lower_than_sway_allows(self):
+        f = W.Frame(1, 100, (0, 0))
+        f.bar = mock.MagicMock()
+        f.bar.property.return_value = 40   # a small UI size
+        self.assertGreaterEqual(self.w._bar_h(f), 60)
+
+    def test_own_size_falls_back_when_the_app_reported_none(self):
+        ws = {"x": 0, "y": 0, "width": 1000, "height": 500}
+        self.assertEqual(W.own_size_rect(ws, (1, 1), 60), (200, 70, 600, 360))
+
+    def test_launcher_raised_over_an_app_and_back(self):
+        f = W.Frame(1, 100, (0, 0))
+        f.bar = mock.MagicMock()
+        f.bar.property.return_value = "Zenmap"
+        self.w._frames = {1: f}
+        self.assertTrue(self.w.covered())
+        self.w.raiseLauncher()
+        self.assertFalse(self.w.covered())
+        self.assertEqual(self.w.behind, "Zenmap")
+        self.w.showApps()
+        self.assertEqual(self.w.behind, "")
+        f.state = "a"   # split: half of the launcher is in view
+        self.assertFalse(self.w.covered())
+
+    def commands(self):
+        return [c for call in self.sway.call_args_list for c in call.args]
+
+    def test_raising_parks_the_frames_and_leaves_them_there(self):
+        """Not fullscreen (it hides the on-screen keyboard); `move position` would pull a parked frame back."""
+        f = W.Frame(1, 100, (0, 0))
+        f.frame_con, f.bar_con, f.bar, f.dialogs = 10, 11, mock.MagicMock(), [5]
+        f.bar.property.return_value = 64
+        self.w._frames = {1: f}
+        rect = {"x": 0, "y": 0, "width": 1280, "height": 800}
+        tree = {"id": 0, "nodes": [{"id": 2, "type": "workspace", "name": "1", "rect": rect,
+                                    "floating_nodes": [{"id": 10, "nodes": [{"id": 11}, {"id": 1}]}, {"id": 5}]}]}
+        with mock.patch.object(W, "sway_get", return_value=tree):
+            self.w.raiseLauncher()
+            cmds = self.commands()
+            self.assertFalse([c for c in cmds if "fullscreen enable" in c])
+            for c in (10, 5):
+                self.assertIn(f"[con_id={c}] move container to workspace {W.PARKED}", cmds)
+            self.sway.reset_mock()
+            self.w._apply_all()
+            self.assertEqual(self.commands(), [])
+            self.w.showApps()
+            cmds = self.commands()
+        self.assertEqual(cmds[:2], ['[con_id=10] move container to workspace "1"', '[con_id=5] move container to workspace "1"'])
+        self.assertEqual(cmds[-1], "[con_id=5] focus")   # the dialog, not the app under it
+
+    def test_home_while_a_frame_is_being_made(self):
+        f = W.Frame(1, 100, (0, 0))
+        f.bar = mock.MagicMock()
+        f.bar.property.return_value = 64
+        self.w._frames = {1: f}
+        self.w.raiseLauncher()
+        self.assertFalse([c for c in self.commands() if "to workspace" in c])   # the bar must find it in place
+        tree = {"id": 0, "nodes": [{"id": 2, "type": "workspace", "name": "1", "floating_nodes": [
+            {"id": 10, "type": "floating_con", "nodes": [{"id": 11}, {"id": 1}]}]}]}
+        with mock.patch.object(W, "sway_get", return_value=tree):
+            self.w._assemble(f, 11)
+        cmds = self.commands()
+        self.assertLess(cmds.index("[con_id=1] fullscreen disable"), cmds.index(f"[con_id=10] move container to workspace {W.PARKED}"))
+        self.assertEqual(cmds[-1], f"{W.LAUNCHER} focus")
+        self.assertNotIn("[con_id=1] focus", cmds)
+
+    def test_open_for_a_running_app_shows_its_own_window(self):
+        self.w.launched("epiphany")
+        for cid, pid in ((1, 100), (2, 200)):
+            self.w._new({"id": cid, "pid": pid, "type": "con", "app_id": "a"})
+        self.assertEqual([f.tool for f in self.w._frames.values()], ["epiphany", ""])
+        self.w.raiseLauncher()
+        self.sway.reset_mock()
+        self.w.launched("epiphany")
+        self.assertFalse(self.w.raised())
+        self.assertEqual(self.commands()[-1], "[con_id=1] focus")
+        self.w._new({"id": 3, "pid": 300, "type": "con", "app_id": "b"})   # not taken for a second Epiphany
+        self.assertEqual(self.w._frames[3].tool, "")
+
+    def test_nothing_is_raised_once_the_last_app_closed(self):
+        self.w._frames = {1: W.Frame(1, 100, (0, 0))}
+        self.w.raiseLauncher()
+        self.w._closed(1)
+        self.w._frames = {2: W.Frame(2, 200, (0, 0))}
+        self.assertFalse(self.w.raised())
+        self.assertTrue(self.w.covered())
+
+    def test_windows_open_before_the_launcher_are_framed(self):
+        import os
+        tree = {"id": 0, "nodes": [{"id": 2, "type": "workspace", "name": "1", "floating_nodes": [
+            {"id": 10, "type": "floating_con", "nodes": [
+                {"id": 7, "type": "con", "pid": 100, "app_id": "app"},
+                {"id": 8, "type": "con", "pid": os.getpid(), "name": "Backpack Live"}]}]}]}
+        with mock.patch.object(W, "sway_get", return_value=tree), mock.patch.object(self.w, "_new") as new:
+            self.w._adopt_leftovers(0)
+        self.assertEqual([c.args[0]["id"] for c in new.call_args_list], [7])
+
+    def test_a_program_that_went_fullscreen_is_put_back(self):
+        f = W.Frame(1, 100, (0, 0))
+        f.frame_con, f.bar_con, f.bar = 10, 11, mock.MagicMock()
+        f.bar.property.return_value = 64
+        self.w._frames = {1: f}
+        tree = {"id": 10, "nodes": [{"id": 11, "rect": {"height": 400}}, {"id": 1, "fullscreen_mode": 1}]}
+        with mock.patch.object(W, "sway_get", return_value=tree), mock.patch.object(self.w, "_apply") as apply:
+            self.w._settle(f, 0)
+            self.w._settle(f, 0)   # a second time it is the user's: F11, a video
+        self.assertEqual(self.commands(), ["[con_id=1] fullscreen disable"])
+        apply.assert_called_once_with(f)
 
 
 if __name__ == "__main__":

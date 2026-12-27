@@ -1,5 +1,8 @@
 #!/bin/sh
-# Switch to CLI Mode: stop the display manager (and with it GUI Mode) and show tty1, where the
-# live user is logged in. Shown verbatim under the Settings button that runs it (as root).
+# Switch to CLI Mode: show tty1, where the live user is logged in, then stop the display manager
+# and GUI Mode with it. In this order: the isolate also stops the session this script runs in, so
+# nothing after it is sure to run. (chvt is in the `kbd` package.)
 set -e
-systemctl isolate multi-user.target && chvt 1
+chvt 1
+systemctl isolate multi-user.target
+pkill -x sway || true   # a GUI session started by hand from a tty (backpack-touch-session)

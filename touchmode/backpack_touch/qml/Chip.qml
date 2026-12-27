@@ -42,14 +42,14 @@ AbstractButton {
             anchors.left: parent.left; anchors.leftMargin: Theme.space4
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.s(2)
-            Text {
+            Text { textFormat: Text.PlainText
                 id: label
                 text: chip.text
                 color: chip.selected ? chip.accent : Theme.text
                 font.family: Theme.fontSans; font.pixelSize: Theme.labelFont; font.bold: true
                 font.letterSpacing: Theme.labelFont * 0.14; font.capitalization: Font.AllUppercase
             }
-            Text {   // the command line: regular, untracked, never uppercased; elided when too long
+            Text { textFormat: Text.PlainText   // the command line: regular, untracked, never uppercased; elided when too long
                 id: cmd
                 visible: chip.command !== ""
                 width: Math.min(implicitWidth, chip.commandMaxWidth)

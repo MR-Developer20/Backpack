@@ -1,6 +1,7 @@
 package flash
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -47,7 +48,9 @@ type Event struct {
 const (
 	MaxDisk     = 256 << 30
 	DefaultSize = 5 << 30
-	align       = 2048 // sectors: 1 MiB, as sfdisk does
+	align       = 2048             // sectors: 1 MiB, as sfdisk does
+	headroom    = 1 << 30 / sector // free space before persistence, so a later, larger image still fits (Keep)
+	MinPersist  = 64 << 20
 	chunk       = 4 << 20
 	syncEvery   = 64 << 20
 )
@@ -134,6 +137,11 @@ func InspectISO(path string) ISOInfo {
 		return info
 	}
 	info.Volume = strings.TrimSpace(string(pvd[40:72]))
+	// the volume size the image declares (2048-byte blocks): a shorter file is a broken download
+	if want := int64(binary.LittleEndian.Uint32(pvd[80:])) * 2048; st.Size() < want {
+		info.Error = fmt.Sprintf("the file is incomplete (%s of %s): download it again", Human(st.Size()), Human(want))
+		return info
+	}
 	m, err := ReadMBR(f)
 	if err != nil {
 		info.Error = "image is not bootable from USB (no isohybrid MBR)"
@@ -165,6 +173,15 @@ func baseName(p string) string {
 		return p[i+1:]
 	}
 	return p
+}
+
+// checkSectorSize refuses drives with other than 512-byte logical sectors (some 4Kn disks in USB
+// enclosures): the image's partition table counts in 512-byte units, so nothing on it would be found.
+func checkSectorSize(path string, n int) error {
+	if n != 0 && n != sector {
+		return fmt.Errorf("%s uses %d-byte sectors: the image needs a drive with 512-byte sectors; nothing was written", path, n)
+	}
+	return nil
 }
 
 // Run writes the image, then adds (or restores) the persistence partition.
@@ -240,8 +257,14 @@ func Run(o Options, emit func(Event)) (err error) {
 		end := max(table.End(), isoSectors)
 		pStart = (end + align - 1) / align * align
 		want := uint64(o.Persist) / sector
-		if want == 0 {
+		if o.Persist == 0 {
 			want = DefaultSize / sector
+		} else if o.Persist < MinPersist {
+			return fmt.Errorf("persistence of %s is too small: at least 64 MB", Human(o.Persist))
+		}
+		room := pStart+headroom+want <= diskSectors
+		if room {
+			pStart += headroom
 		}
 		if pStart >= diskSectors {
 			return errors.New("no room for a persistence partition after the image")
@@ -254,10 +277,18 @@ func Run(o Options, emit func(Event)) (err error) {
 		if pSectors < want {
 			emit(Event{Log: fmt.Sprintf("Drive is smaller than requested: persistence will be %s", Human(int64(pSectors*sector)))})
 		}
+		if !room {
+			emit(Event{Log: "No room for the usual 1 GB of free space: a bigger release may not fit in an update later. Choose less persistence to keep that possible"})
+		}
 	}
 	if pStart > 1<<32-1 || pSectors > 1<<32-1 {
 		return errors.New("partition beyond the 2 TiB MBR limit")
 	}
+
+	// The image's MBR plus a Linux entry. It goes to the drive with the first chunk, so an update
+	// that is interrupted (unplugged, power loss) leaves the kept persistence partition findable
+	// and can simply be run again.
+	table.Set(slot, uint32(pStart), uint32(pSectors))
 
 	// 1. image
 	emit(Event{Phase: "image", Done: 0, Total: isoBytes, Log: fmt.Sprintf("Writing %s (%s)", baseName(o.ISO), Human(isoBytes))})
@@ -267,6 +298,9 @@ func Run(o Options, emit func(Event)) (err error) {
 	for done < isoBytes {
 		n, rerr := io.ReadFull(iso, buf)
 		if n > 0 {
+			if done == 0 {
+				copy(buf, table.raw[:])
+			}
 			if _, err := dev.WriteAt(buf[:n], done); err != nil {
 				return fmt.Errorf("write at %s: %w", Human(done), err)
 			}
@@ -300,7 +334,6 @@ func Run(o Options, emit func(Event)) (err error) {
 
 	// 2. partition table: the image's MBR plus a Linux entry
 	emit(Event{Phase: "partition", Log: fmt.Sprintf("Adding partition %d: start sector %d, %s", slot+1, pStart, Human(int64(pSectors*sector)))})
-	table.Set(slot, uint32(pStart), uint32(pSectors))
 	if err := table.Write(dev); err != nil {
 		return fmt.Errorf("write partition table: %w", err)
 	}
@@ -331,7 +364,7 @@ func Run(o Options, emit func(Event)) (err error) {
 		return err
 	}
 	if err := dev.finish(emit); err != nil {
-		w := fmt.Sprintf("the drive is written, but %v: unmount or eject it yourself before you remove it", err)
+		w := fmt.Sprintf("%v: unmount or eject it yourself before you remove it", err)
 		emit(Event{Phase: "done", Log: "Done, but " + w, Warning: w, End: true})
 		return nil
 	}

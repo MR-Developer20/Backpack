@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // SelfUpdate downloads the writer from r and puts it in place of the running program. It
@@ -39,6 +40,9 @@ func SelfUpdate(ctx context.Context, r *Release, progress func(done, total int64
 
 // CleanupOld removes what a previous update left behind (Windows cannot delete a running .exe).
 func CleanupOld() {
+	if runtime.GOOS != "windows" {
+		return
+	}
 	if exe, err := os.Executable(); err == nil {
 		os.Remove(exe + ".old")
 	}

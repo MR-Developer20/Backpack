@@ -32,6 +32,13 @@ on:
       - live/config/package-lists/**
       - scripts/gen-package-list.py
       - scripts/fetch-upstream.sh
+      - live/config/hooks/normal/**
+      - live/config/archives/**
+      - live/config/preseed/**
+      - scripts/build-touchmode-deb.sh
+      - scripts/build-edex*.sh
+      - tools/docker/edex-deb.sh
+      - tools/docker/Dockerfile.edex
       - scripts/release.sh
       - scripts/build-usb-writer.sh
       - scripts/mkusb.sh
@@ -55,8 +62,8 @@ jobs:
       - id: diff
         run: |
           changed="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"; echo "$changed"
-          # ISO build inputs (keep in sync with the push/pull_request paths above)
-          if echo "$changed" | grep -qE '^(\.github/workflows/release\.yml|Makefile|Dockerfile|scripts/(release|fetch-upstream)\.sh|scripts/gen-package-list\.py|manifest/.*|live/auto/.*|live/config/package-lists/.*)$'
+          # ISO build inputs (keep in sync with the pull_request paths above; push only seeds the cache)
+          if echo "$changed" | grep -qE '^(\.github/workflows/release\.yml|Makefile|Dockerfile|scripts/(release|fetch-upstream)\.sh|scripts/gen-package-list\.py|manifest/.*|live/auto/.*|live/config/(package-lists|hooks/normal|archives|preseed)/.*|scripts/build-(touchmode-deb|edex.*)\.sh|tools/docker/(edex-deb\.sh|Dockerfile\.edex))$'
           then echo iso=true; else echo iso=false; fi | tee -a "$GITHUB_OUTPUT"
 
   iso:
@@ -102,8 +109,9 @@ jobs:
           make build EDITION=${{ matrix.edition }} EDEX_REQUIRED="$EDEX_REQUIRED" & pid=$!
           tail -n +1 -F build/logs/build.log --pid=$pid 2>/dev/null &
           wait $pid
+      # after a good build only: a cache is never replaced, so half of one would stay all month
       - uses: actions/cache/save@v4
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         with:
           path: |
             live/cache/packages.bootstrap
@@ -198,7 +206,7 @@ jobs:
           retention-days: 7
 
   publish:
-    if: ${{ !cancelled() && !failure() && github.ref_type == 'tag' }}
+    if: ${{ !cancelled() && !failure() && github.event_name == 'push' && github.ref_type == 'tag' }}
     needs: [iso, usb-writer, usb-writer-app]
     runs-on: ubuntu-24.04
     permissions:
@@ -226,5 +234,7 @@ jobs:
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber -R "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" dist/* --verify-tag --generate-notes --title "Backpack Live $TAG" -R "$GITHUB_REPOSITORY"
+            # v1.2.0-rc1 is a pre-release: the USB writer offers only the latest full release
+            PRE=""; case "$TAG" in *-*) PRE=--prerelease;; esac
+            gh release create "$TAG" dist/* $PRE --verify-tag --generate-notes --title "Backpack Live $TAG" -R "$GITHUB_REPOSITORY"
           fi

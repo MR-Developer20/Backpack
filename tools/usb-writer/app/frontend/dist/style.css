@@ -71,7 +71,7 @@ button:disabled { cursor: default; }
 .cut:focus-visible { outline: none; --bd: var(--acid) !important; --bw: 2px; }
 
 /* layout: one compact column */
-main { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); height: 100%; }
+main { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); height: 100%; overflow-y: auto; }
 .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .head-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 section { display: flex; flex-direction: column; gap: 6px; }

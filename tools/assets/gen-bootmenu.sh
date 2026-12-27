@@ -18,7 +18,7 @@ THEME=$GRUB/backpack
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
-VOID='#07090a'; HULL='#0e1214'; GRID='#2a3438'; GRID_STRONG='#5a6b70'
+VOID='#07090a'; HULL='#0e1214'; GRID='#2a3438'
 INK='#e6ede8'; MUTED='#8d9c96'; ACID='#c6ff1a'; CYAN='#2fd8e8'; AMBER='#ffb000'; SIGNAL='#ff3d6e'
 
 # cut X0 Y0 X1 Y1 C: an ImageMagick polygon with the top-right and bottom-left corners cut by C
@@ -75,7 +75,7 @@ convert -size 1024x768 xc:"$VOID" \
   -fill "$MUTED" -font "$BOLD" -pointsize 13 -kerning 1.8 -annotate +708+512 'KEYS' \
   -fill "$INK" -font "$REG" -pointsize 15 -kerning 0 \
   -annotate +708+544 'Enter' -annotate +708+568 'E' -annotate +708+592 'C' -annotate +776+544 'boot' -annotate +776+568 'edit' -annotate +776+592 'console' \
-  -fill "$MUTED" -font "$REG" -pointsize 15 -kerning 0 -annotate +80+706 'Boots the highlighted mode when the bar runs out.' \
+  -fill "$MUTED" -font "$REG" -pointsize 15 -kerning 0 -annotate +80+706 'Boots the highlighted mode when the bar is full.' \
   -font "$BOLD" -pointsize 11 -kerning 1.8 -annotate +80+738 'DEBIAN 13 // NETWORK // DATA // FIELD TOOLS' \
   -depth 8 PNG24:"$OUT/full.png"
 

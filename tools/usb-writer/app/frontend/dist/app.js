@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 const api = () => window.go.main.App;
 const GiB = 1024 ** 3;
 
-const state = { rel: null, info: null, iso: null, drives: [], sel: null, selKey: "", keep: false, size: 5, running: false, finished: false, phases: {}, t0: 0 };
+const state = { rel: null, info: null, iso: null, drives: [], sel: null, selKey: "", keep: false, modeSet: false, size: 5, running: false, finished: false, phases: {}, t0: 0 };
 
 function human(n) {
   let f = n;
@@ -21,7 +21,7 @@ function drive() { return state.drives.find((d) => d.path === state.sel) || null
 
 // what identifies the chosen drive: a different stick that gets the same path is not it
 function driveKey(d) { return `${d.path}|${d.size}|${d.id || ""}`; }
-function selectDrive(d) { state.sel = d ? d.path : null; state.selKey = d ? driveKey(d) : ""; }
+function selectDrive(d) { state.modeSet = false; state.sel = d ? d.path : null; state.selKey = d ? driveKey(d) : ""; }
 
 function maxSize() {
   const d = drive();
@@ -62,6 +62,7 @@ function dropdown(el, cls, onPick) {
       o.querySelector(".tag").textContent = it.tag || "";
       o.onclick = () => pick(it);
       list.append(o);
+      if (i === dd.hl) o.scrollIntoView({ block: "nearest" });
     });
   }
   btn.onclick = () => (el.classList.contains("open") ? close() : open());
@@ -130,7 +131,10 @@ function renderDrives() {
 function renderMode() {
   const d = drive();
   const canKeep = !!(d && d.persistence);
-  if (!canKeep) state.keep = false;
+  if (!canKeep) {
+    if (d && state.keep) state.modeSet = false; // not the user's choice any more: ask the drive again on Refresh
+    state.keep = false;
+  }
   modeDD.set([
     { value: "fresh", main: "Fresh install", sub: "Erase the drive, new persistence" },
     { value: "keep", main: "Update system", sub: canKeep ? "Keep saved files and settings" : "Needs a drive with persistence", disabled: !canKeep },
@@ -259,6 +263,7 @@ function onJob(e) {
     state.t0 = 0;
     if (!e.error) {
       state.finished = true;
+      state.modeSet = false; // the mode was chosen for this write
       for (const el of document.querySelectorAll(".phase")) el.className = "phase micro done";
       $("meter").firstElementChild.style.width = "100%";
       $("rate").textContent = "DONE";
@@ -284,7 +289,8 @@ async function refreshDrives(keepStatus) {
   if (had && (!cur || driveKey(cur) !== state.selKey)) selectDrive(null);
   if (!had && !keepStatus && state.drives.length === 1) selectDrive(state.drives[0]);
   const d = drive();
-  if (d && !state.running && !keepStatus) state.keep = !!d.persistence;
+  if (!keepStatus) state.finished = false; // a manual refresh starts over: back to the "Ready" line
+  if (d && !state.running && !keepStatus && !state.modeSet) state.keep = !!d.persistence; // unless the user chose the mode
   const status = $("status").textContent, cls = $("status").className;
   render();
   if (keepStatus) { $("status").textContent = status; $("status").className = cls; }
@@ -318,6 +324,9 @@ function openConfirm() {
     $("c-ok").className = "btn danger cut";
     $("c-ok-lbl").textContent = "Erase and write";
   }
+  // what the sheet shows is what gets written: a drive refresh, a finished download or a dropped
+  // file may change the selection while the sheet is open
+  state.req = request();
   $("c-ok-cmd").textContent = $("cmdline").textContent;
   $("confirm").hidden = false;
   $("c-cancel").focus();
@@ -329,9 +338,9 @@ async function start() {
   state.running = true;
   state.finished = false;
   render();
-  log("$ " + $("cmdline").textContent);
+  log("$ " + $("c-ok-cmd").textContent);
   try {
-    await api().Write(request());
+    await api().Write(state.req);
   } catch (err) {
     onJob({ error: String(err), end: true });
   }
@@ -378,7 +387,7 @@ function onUpdate(e) {
       $("upd-lbl").textContent = "Restart to finish";
       $("upd-cmd").textContent = `${state.rel.latest} installed`;
       b.disabled = false;
-      b.onclick = () => api().RestartApp();
+      b.onclick = () => api().RestartApp().catch((err) => log("update: " + err, true));
     } else {
       $("upd-lbl").textContent = `Updating ${e.total ? Math.floor((e.done / e.total) * 100) : 0}%`;
     }
@@ -443,7 +452,7 @@ async function boot() {
   $("iso-pick").onclick = async () => setISO(await api().PickISO());
   $("refresh").onclick = () => refreshDrives(false);
   driveDD = dropdown($("drive-dd"), "drive", (v) => { selectDrive(state.drives.find((d) => d.path === v)); state.keep = !!(drive() && drive().persistence); state.finished = false; render(); });
-  modeDD = dropdown($("mode-dd"), "mode", (v) => { state.keep = v === "keep"; state.finished = false; render(); });
+  modeDD = dropdown($("mode-dd"), "mode", (v) => { state.keep = v === "keep"; state.modeSet = !!(drive() && drive().persistence); state.finished = false; render(); });
   $("size").oninput = (e) => { state.size = +e.target.value; render(); };
   $("size-dec").onclick = () => step(-1);
   $("size-inc").onclick = () => step(1);

@@ -277,6 +277,12 @@ func openDisk(path string, want Expect, emit func(Event)) (*device, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w (is it still in use?)", path, err)
 	}
+	if ss, err := unix.IoctlGetInt(int(f.Fd()), unix.BLKSSZGET); err == nil {
+		if err := checkSectorSize(path, ss); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
 		f.Close()

@@ -14,7 +14,16 @@ Rectangle {
     readonly property real contentWidth: body.width   // what a row inside may take
     default property alias content: body.data
     color: Theme.scrim
-    MouseArea { anchors.fill: parent; onClicked: sheet.closed() }
+    Keys.onEscapePressed: closed()
+    // scroll so that `item` (a focused field) is in view: the on-screen keyboard shortens the sheet
+    function reveal(item) {
+        Qt.callLater(function () {
+            var y = item.mapToItem(body, 0, 0).y
+            var top = Math.min(flick.contentY, y), low = y + item.height - flick.height
+            flick.contentY = Math.max(0, Math.min(Math.max(top, low), flick.contentHeight - flick.height))
+        })
+    }
+    MouseArea { anchors.fill: parent; onClicked: sheet.closed(); onWheel: function (w) { w.accepted = true } }
 
     Chamfer {
         x: Math.round((parent.width - width) / 2); y: Math.round((parent.height - height) / 2)
@@ -22,7 +31,7 @@ Rectangle {
         height: Math.min(parent.height - Theme.space10, Math.ceil(body.implicitHeight) + Theme.space6 * 2)
         cut: Theme.cutLg
         color: Theme.panel; borderColor: Theme.borderStrong
-        MouseArea { anchors.fill: parent }   // swallow clicks
+        MouseArea { anchors.fill: parent; onWheel: function (w) { w.accepted = true } }   // swallow clicks and the wheel
 
         Flickable {
             id: flick
@@ -49,11 +58,11 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.bottomMargin: Theme.space2
                     spacing: Theme.space4
-                    Text {
+                    Text { textFormat: Text.PlainText
                         text: sheet.title; color: Theme.text
                         font.family: Theme.fontSans; font.pixelSize: Theme.titleFont; font.bold: true; font.letterSpacing: Theme.titleFont * 0.02
                     }
-                    Text {
+                    Text { textFormat: Text.PlainText
                         Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideLeft
                         text: sheet.facts
                         color: Theme.muted; font.family: Theme.fontSans; font.pixelSize: Theme.microFont; font.weight: Font.Medium

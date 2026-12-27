@@ -21,7 +21,7 @@ SIZE       ?= 5G
 LB_RUN      = $(if $(filter 1,$(USE_DOCKER)),$(DOCKER) run --rm --privileged -v $(CURDIR):/work -w /work/live $(IMAGE),cd live && sudo)
 
 .PHONY: all check-manifest manifest fetch docker-image build build-all clean distclean \
-        test-bios test-uefi test-persist test-usb-img mkusb mkusb-gui usb-writer usb-writer-app release check-tools touch-deb test-touch ventoy edex-deb
+        test-bios test-uefi test-persist test-mkusb test-usb-img mkusb mkusb-gui usb-writer usb-writer-app release check-tools touch-deb test-touch ventoy edex-deb
 
 all: build
 
@@ -49,15 +49,14 @@ edex-deb: ## eDEX-UI (Extra tab) -> live/config/packages.chroot/edex-ui_*.deb, i
 	rm -f live/config/packages.chroot/edex-ui_*.deb
 	$(DOCKER) build -t backpack-edex -f tools/docker/Dockerfile.edex tools/docker
 	$(DOCKER) run --rm -v $(CURDIR):/work -w /work/touchmode/edex backpack-edex sh /work/scripts/build-edex.sh
-	scripts/build-edex-deb.sh
+	DOCKER='$(DOCKER)' scripts/build-edex-deb.sh
 
 build: manifest fetch touch-deb docker-image
 	$(if $(filter extras,$(EDITION)),$(if $(filter 1,$(EDEX)),$(MAKE) edex-deb || { if [ "$(EDEX_REQUIRED)" = 1 ]; then echo "ERROR: eDEX-UI was not built and EDEX_REQUIRED=1"; exit 1; fi; echo "WARNING: eDEX-UI was not built; the Extra tab will not list it (EDEX=0 skips this step)"; }),rm -f live/config/packages.chroot/edex-ui_*.deb)
-	@# live-build skips stages it already ran: a build of the other edition starts from a clean tree
-	@if [ -d live/.build ] && [ "$$(cat build/.edition 2>/dev/null)" != "$(EDITION)" ]; then \
-		echo "edition changed to $(EDITION): make clean first"; $(MAKE) clean; fi
+	@# live-build skips stages it already ran, so a second build would ship the old ISO again:
+	@# always start from a clean tree (the package cache in live/cache survives)
+	@if [ -d live/.build ]; then echo "earlier build found: make clean first"; $(MAKE) clean; fi
 	mkdir -p build/logs
-	echo $(EDITION) > build/.edition
 	$(LB_RUN) lb config > $(CURDIR)/build/logs/config.log 2>&1 || { tail -n 40 $(CURDIR)/build/logs/config.log; exit 1; }
 	tail -n 5 $(CURDIR)/build/logs/config.log
 	$(LB_RUN) lb build > $(CURDIR)/build/logs/build.log 2>&1 || { tail -n 40 $(CURDIR)/build/logs/build.log; exit 1; }
@@ -69,12 +68,15 @@ build-all: ## both editions -> build/backpack.iso + build/backpack-extras.iso
 	$(MAKE) build EDITION=extras
 
 clean:
-	$(LB_RUN) lb clean 2>/dev/null || true
+	@if [ -d live/.build ] || [ -d live/chroot ] || [ -d live/binary ]; then echo "$(LB_RUN) lb clean"; $(LB_RUN) lb clean || true; fi
+	@# the next build must not start on the remains of this one (docker down, a mount still busy)
+	@if [ -e live/chroot ] || [ -e live/binary ]; then \
+		echo "make clean: live/chroot or live/binary is still there, see the error above" >&2; exit 1; fi
 	rm -f live/config/binary live/config/bootstrap live/config/chroot live/config/common live/config/source
 	rm -rf live/.build
 
 distclean: clean
-	$(LB_RUN) lb clean --purge 2>/dev/null || true
+	@if [ -d live/cache ]; then echo "$(LB_RUN) lb clean --purge"; $(LB_RUN) lb clean --purge; fi
 	rm -rf build/
 
 # the test, mkusb and ventoy targets use the ISO of $(EDITION) (build/backpack.iso or build/backpack-extras.iso)
@@ -89,6 +91,9 @@ test-usb-img:
 
 test-persist:
 	scripts/test-persist.sh --iso $(ISO)
+
+test-mkusb: ## mkusb.sh against image files (and, as root, loop devices); no ISO needed
+	scripts/test-mkusb.sh
 
 test-touch:
 	scripts/test-qemu.sh --headless --iso $(ISO) --touch --direct --append "backpack.ui=touch backpack.demo=fping" --tag touch --keep-alive 20

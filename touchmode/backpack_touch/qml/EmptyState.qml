@@ -104,12 +104,12 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.space6
         spacing: Theme.space1
-        Text {
+        Text { textFormat: Text.PlainText
             anchors.horizontalCenter: parent.horizontalCenter
             text: "Tap a tool to begin"
             color: Theme.text; font.family: Theme.fontSans; font.pixelSize: Theme.fontSize
         }
-        Text {
+        Text { textFormat: Text.PlainText
             anchors.horizontalCenter: parent.horizontalCenter
             text: "ITERATION " + empty.iteration
             color: Theme.muted; font.family: Theme.fontSans; font.pixelSize: Theme.microFont; font.weight: Font.Medium

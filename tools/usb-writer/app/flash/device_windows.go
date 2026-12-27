@@ -39,12 +39,13 @@ type psDisk struct {
 	IsSystem bool
 	Serial   string
 	UniqueID string
+	Sector   int
 	Letters  []string
 }
 
 const psDisks = `$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -Depth 3 -InputObject @(Get-Disk | ForEach-Object {
  [pscustomobject]@{ Number=$_.Number; Name="$($_.FriendlyName)"; Size=$_.Size; Bus="$($_.BusType)"; IsBoot=$_.IsBoot; IsSystem=$_.IsSystem;
-  Serial="$($_.SerialNumber)"; UniqueID="$($_.UniqueId)";
+  Serial="$($_.SerialNumber)"; UniqueID="$($_.UniqueId)"; Sector=$_.LogicalSectorSize;
   Letters=@(Get-Partition -DiskNumber $_.Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object { "$($_.DriveLetter):" }) } })`
 
 func disks() ([]psDisk, error) {
@@ -173,6 +174,9 @@ func openDisk(path string, want Expect, emit func(Event)) (*device, error) {
 			found = true
 			if d.IsBoot || d.IsSystem {
 				return nil, fmt.Errorf("disk %d holds the running system", n)
+			}
+			if err := checkSectorSize(path, d.Sector); err != nil {
+				return nil, err
 			}
 		}
 	}

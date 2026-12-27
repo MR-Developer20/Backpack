@@ -31,14 +31,15 @@ Chamfer {
     Column {
         anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: Theme.space3 * 2 + Theme.rail; rightMargin: Theme.space3; topMargin: Theme.space3 }
         spacing: Theme.space1
-        Text {
+        Text { textFormat: Text.PlainText
             width: parent.width
             text: tool.name
             color: Theme.text
             font.family: Theme.fontSans; font.pixelSize: Theme.tileNameFont; font.bold: true
+            fontSizeMode: Text.HorizontalFit; minimumPixelSize: Theme.s(14)   // "Angry IP Scanner" fits
             elide: Text.ElideRight
         }
-        Text {
+        Text { textFormat: Text.PlainText
             width: parent.width
             text: tool.description
             color: Theme.muted
@@ -48,7 +49,7 @@ Chamfer {
             elide: Text.ElideRight
         }
     }
-    Text {
+    Text { textFormat: Text.PlainText
         anchors { right: parent.right; bottom: parent.bottom; rightMargin: Theme.space3; bottomMargin: Theme.space2 }
         text: tile.meta()
         color: Theme.muted
@@ -60,6 +61,7 @@ Chamfer {
     activeFocusOnTab: true
     Keys.onSpacePressed: tile.tapped()
     Keys.onReturnPressed: tile.tapped()
+    Keys.onEnterPressed: tile.tapped()
     Chamfer {
         visible: tile.activeFocus
         anchors.fill: parent; anchors.margins: -Theme.s(4)

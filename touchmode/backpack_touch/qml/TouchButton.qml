@@ -33,6 +33,8 @@ Button {
     // the command line's colour: muted on a plain button, the label colour on filled/outline ones
     readonly property bool coloured: !Qt.colorEqual(textColor, Theme.text)
     implicitHeight: Theme.touch
+    Keys.onReturnPressed: clicked()   // Button itself only answers Space
+    Keys.onEnterPressed: clicked()
     opacity: enabled ? 1 : 0.45
     // the width this button takes with its label and command shown (the top bar sums these to
     // decide whether it can afford labels); implicitWidth is that, or a square when icon-only
@@ -77,7 +79,7 @@ Button {
                 visible: !b.iconOnly
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.s(2)
-                Text {
+                Text { textFormat: Text.PlainText
                     id: label
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: b.text
@@ -85,7 +87,7 @@ Button {
                     color: b.textColor
                     elide: Text.ElideRight
                 }
-                Text {   // the command line, in `command` type: regular, untracked, never uppercased
+                Text { textFormat: Text.PlainText   // the command line, in `command` type: regular, untracked, never uppercased
                     id: cmd
                     visible: b.showCommand
                     anchors.horizontalCenter: parent.horizontalCenter

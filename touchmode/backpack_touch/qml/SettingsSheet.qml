@@ -28,8 +28,8 @@ Sheet {
         visible: sheet.ask === action
         Layout.fillWidth: true
         spacing: Theme.space2
-        Text { Layout.fillWidth: true; text: question; color: Theme.text; font.family: Theme.fontSans; font.pixelSize: Theme.fontSize; font.bold: true; wrapMode: Text.WordWrap }
-        Text { Layout.fillWidth: true; text: consequence; color: Theme.muted; font.family: Theme.fontSans; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap; lineHeightMode: Text.FixedHeight; lineHeight: Theme.smallLine }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: question; color: Theme.text; font.family: Theme.fontSans; font.pixelSize: Theme.fontSize; font.bold: true; wrapMode: Text.WordWrap }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: consequence; color: Theme.muted; font.family: Theme.fontSans; font.pixelSize: Theme.smallFont; wrapMode: Text.WordWrap; lineHeightMode: Text.FixedHeight; lineHeight: Theme.smallLine }
         Flow {
             Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 0
             spacing: Theme.gap
@@ -37,14 +37,14 @@ Sheet {
             TouchButton {
                 text: verb; command: parent.parent.command; color: Theme.dangerFill; textColor: Theme.inkOnDanger
                 commandMaxWidth: sheet.commandMax
-                onClicked: { var a = sheet.ask; sheet.ask = ""; sheet.act(a) }
+                onClicked: { var a = sheet.ask; if (a === "") return; sheet.ask = ""; sheet.act(a) }
             }
         }
     }
 
     // ------------------------------------------------ display
     SheetHeading { text: "Display"; Layout.topMargin: Theme.space4 }
-    Text { text: "UI size"; color: Theme.muted; font.family: Theme.fontSans; font.pixelSize: Theme.smallFont }
+    Text { textFormat: Text.PlainText; text: "UI size"; color: Theme.muted; font.family: Theme.fontSans; font.pixelSize: Theme.smallFont }
     RowLayout {
         Layout.fillWidth: true
         spacing: Theme.space2
@@ -79,7 +79,7 @@ Sheet {
             }
         }
         TouchButton { text: "+"; implicitWidth: Theme.touch; onClicked: scaleSlider.value = Math.min(scaleSlider.to, scaleSlider.value + 0.05) }
-        Text {
+        Text { textFormat: Text.PlainText
             text: scaleSlider.value.toFixed(2).replace(/0$/, "") + "×"
             color: Theme.acid; font.family: Theme.fontSans; font.pixelSize: Theme.fontSize; font.bold: true
             Layout.preferredWidth: Theme.s(72); horizontalAlignment: Text.AlignRight
@@ -90,14 +90,14 @@ Sheet {
         text: "Reset to 1.0×"
         onClicked: { settings.uiScale = 1.0; scaleSlider.value = 1.0 }
     }
-    Text {   // Main.fitScale lowered the size so the top bar fits this screen
+    Text { textFormat: Text.PlainText   // Main.fitScale lowered the size so the top bar fits this screen
         visible: settings && Theme.scale < settings.uiScale - 0.001
         Layout.fillWidth: true
         text: "This screen fits up to " + Theme.scale.toFixed(2).replace(/0$/, "") + "×, so that is what is shown."
         color: Theme.warn; font.family: Theme.fontSans; font.pixelSize: Theme.smallFont
         wrapMode: Text.WordWrap; lineHeightMode: Text.FixedHeight; lineHeight: Theme.smallLine
     }
-    Text { text: "Orientation"; color: Theme.muted; font.family: Theme.fontSans; font.pixelSize: Theme.smallFont; Layout.topMargin: Theme.space2 }
+    Text { textFormat: Text.PlainText; text: "Orientation"; color: Theme.muted; font.family: Theme.fontSans; font.pixelSize: Theme.smallFont; Layout.topMargin: Theme.space2 }
     Dropdown {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
@@ -132,7 +132,7 @@ Sheet {
         }
     }
 
-    Text {   // a Stream Deck the launcher is driving (deck.py)
+    Text { textFormat: Text.PlainText   // a Stream Deck the launcher is driving (deck.py)
         visible: !!(deck && deck.connected)
         Layout.fillWidth: true
         text: "STREAM DECK // " + (deck ? deck.name : "") + " // CONNECTED"
@@ -166,7 +166,7 @@ Sheet {
         color: Theme.borderStrong
         Rectangle { width: parent.width * (settings ? settings.ramProgress : 0) / 100; height: parent.height; color: Theme.acid }
     }
-    Text {
+    Text { textFormat: Text.PlainText
         visible: sheet.ask !== "cli"
         Layout.fillWidth: true
         text: settings ? (settings.ramMessage !== "" ? settings.ramMessage : settings.ramSummary) : ""

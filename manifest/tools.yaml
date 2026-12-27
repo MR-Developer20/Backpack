@@ -14,12 +14,14 @@
 #   optional    optional bool; the program is installed separately (not from `packages`), so GUI Mode
 #               hides the tile when its command is missing and check-tools.sh does not require it
 #   commands[]  {label, cmd, args[], needs_root, tty?}  tty: true = run inside foot (curses UIs)
-#   args[]      {name, type: string|int|flag|choice|interface, default, required, flag, options, sep?, label?, kind?}
+#   args[]      {name, type: string|int|flag|choice|interface|fixed, default, required, flag, options, sep?, label?, kind?}
 #               label: what the GUI form calls the field (a thing a person recognises, e.g.
 #               "Ping only" for -sn); defaults to the name with underscores as spaces
 #               sep: "" joins flag and value with no space (e.g. dig @server)
 #               flag type emits `flag` when true; other types emit `flag value` if flag set,
 #               else the bare value; args are emitted in declared order.
+#               fixed: `default` is always emitted and has no field in the form (a word the command
+#               line needs between its values, e.g. env -C <folder> sha256sum ...)
 version: 1
 tools:
   # ---------------------------------------------------------------- discovery
@@ -69,6 +71,10 @@ tools:
         args:
           - {name: interface, type: interface, label: "Interface", default: "", required: false, flag: "-I"}
           - {name: localnet, type: flag, default: true, flag: "--localnet", label: "Local network"}
+          # full paths: arp-scan first looks in the working directory, and without the right to read
+          # the user's home (0700; it drops its root capabilities) it gives up and names no vendor
+          - {name: vendors, type: flag, default: true, flag: "--ouifile=/usr/share/arp-scan/ieee-oui.txt", label: "Vendor names"}
+          - {name: vendors_extra, type: flag, default: true, flag: "--macfile=/etc/arp-scan/mac-vendor.txt", label: "Extra vendor list"}
         needs_root: true
   - id: netdiscover
     name: Netdiscover
@@ -156,9 +162,10 @@ tools:
       - label: TCP connect test
         cmd: socat
         args:
-          - {name: timeout, type: int, default: 5, flag: "-T", label: "Timeout (s)"}
+          - {name: log, type: flag, default: true, flag: "-dd", label: "Show connection log"}
+          - {name: timeout, type: int, default: 5, flag: "-T", label: "Idle timeout (s)"}
           - {name: stdio, type: string, default: "-", required: true, label: "Local end"}
-          - {name: target, type: string, default: "TCP:192.168.1.1:80", required: true, label: "Remote end"}
+          - {name: target, type: string, default: "TCP:192.168.1.1:80,connect-timeout=5", required: true, label: "Remote end"}
         needs_root: false
   - id: netcat
     name: Netcat
@@ -171,6 +178,7 @@ tools:
         args:
           - {name: zero_io, type: flag, default: true, flag: "-z", label: "Scan only (-z)"}
           - {name: verbose, type: flag, default: true, flag: "-v", label: "Verbose"}
+          - {name: timeout, type: int, default: 1, flag: "-w", label: "Timeout per port (s)"}
           - {name: host, type: string, default: "192.168.1.1", required: true}
           - {name: ports, type: string, default: "22-443", required: true, label: "Ports"}
         needs_root: false
@@ -181,6 +189,7 @@ tools:
     packages: [hping3]
     commands:
       - label: TCP SYN probe
+        tty: true   # it buffers its replies on a pipe: they would only appear after the summary
         cmd: hping3
         args:
           - {name: syn, type: flag, default: true, flag: "-S", label: "SYN flag"}
@@ -289,6 +298,7 @@ tools:
       - label: Start Kismet (web UI on :2501)
         cmd: kismet
         args:
+          - {name: plain, type: flag, default: true, flag: "--no-console-wrapper", label: "Plain log output"}
           - {name: interface, type: interface, label: "Interface", kind: wifi, default: "", required: true, flag: "-c"}
         needs_root: true
   # --------------------------------------------------------------- throughput
@@ -302,6 +312,7 @@ tools:
         cmd: iperf3
         args:
           - {name: server, type: flag, default: true, flag: "-s", label: "Server mode"}
+          - {name: forceflush, type: flag, default: true, flag: "--forceflush", label: "Stream output"}
         needs_root: false
       - label: Run client
         cmd: iperf3
@@ -309,6 +320,7 @@ tools:
           - {name: client, type: string, default: "192.168.1.1", required: true, flag: "-c", label: "Server address"}
           - {name: time, type: int, default: 10, flag: "-t", label: "Duration (s)"}
           - {name: reverse, type: flag, default: false, flag: "-R", label: "Reverse (download)"}
+          - {name: forceflush, type: flag, default: true, flag: "--forceflush", label: "Stream output"}
         needs_root: false
   - id: iftop
     name: iftop
@@ -387,6 +399,7 @@ tools:
       - label: HEAD request
         cmd: curl
         args:
+          - {name: silent, type: flag, default: true, flag: "-sS", label: "No progress meter"}
           - {name: head, type: flag, default: true, flag: "-I", label: "Headers only"}
           - {name: follow, type: flag, default: true, flag: "-L", label: "Follow redirects"}
           - {name: url, type: string, default: "https://example.com", required: true}
@@ -405,7 +418,7 @@ tools:
     name: Disks
     description: Lists every disk and partition with size, filesystem, label and mount point.
     category: disks
-    packages: [util-linux]
+    packages: [util-linux, fdisk]
     commands:
       - label: List disks
         cmd: lsblk
@@ -491,8 +504,8 @@ tools:
           - {name: direct, type: flag, default: false, flag: "-d", label: "Direct disk access"}
           - {name: retries, type: int, default: 2, flag: "-r", label: "Retry passes"}
           - {name: source, type: string, default: "/dev/sdb", required: true}
-          - {name: image, type: string, default: "/media/rescue.img", required: true, label: "Image file"}
-          - {name: mapfile, type: string, default: "/media/rescue.map", required: true, label: "Map file"}
+          - {name: image, type: string, default: "", required: true, label: "Image file (on a mounted drive)"}
+          - {name: mapfile, type: string, default: "", required: true, label: "Map file (same drive)"}
         needs_root: true
   # ------------------------------------------------------------------- files
   - id: hash
@@ -507,11 +520,13 @@ tools:
           - {name: file, type: string, default: "", required: true}
         needs_root: false
       - label: Verify SHA256SUMS
-        cmd: sha256sum
+        cmd: env   # -C: the sums file names its files relative to its own folder
         args:
+          - {name: folder, type: string, default: "/home/user", required: true, flag: "-C", label: "Folder"}
+          - {name: tool, type: fixed, default: "sha256sum"}
           - {name: check, type: flag, default: true, flag: "-c", label: "Check mode"}
           - {name: ignore_missing, type: flag, default: true, flag: "--ignore-missing", label: "Ignore missing files"}
-          - {name: sums_file, type: string, default: "SHA256SUMS", required: true, label: "Sums file"}
+          - {name: sums_file, type: string, default: "SHA256SUMS", required: true, label: "Sums file (in that folder)"}
         needs_root: false
   - id: exiftool
     name: ExifTool
@@ -568,11 +583,12 @@ tools:
     packages: [rsync]
     commands:
       - label: Copy folder
+        tty: true   # over SSH it asks to accept the host key and for a password
         cmd: rsync
         args:
           - {name: archive, type: flag, default: true, flag: "-a", label: "Archive mode"}
-          - {name: progress, type: flag, default: true, flag: "--info=progress2", label: "Show progress"}
-          - {name: dry_run, type: flag, default: true, flag: "--dry-run", label: "Dry run"}
+          - {name: progress, type: flag, default: true, flag: "--info=progress2,stats1", label: "Show progress"}
+          - {name: dry_run, type: flag, default: true, flag: "--dry-run", label: "Dry run (copies nothing)"}
           - {name: source, type: string, default: "", required: true}
           - {name: destination, type: string, default: "", required: true}
         needs_root: false
@@ -586,7 +602,7 @@ tools:
     gui: true
     commands:
       - label: Open LTris
-        cmd: /usr/games/ltris   # Debian games live in /usr/games, not always on the session PATH
+        cmd: /usr/games/ltris2   # Debian games live in /usr/games, not always on the session PATH
         args: []
         needs_root: false
   - id: epiphany
@@ -605,7 +621,7 @@ tools:
     description: Records or streams the screen, a webcam and audio (GPL-2+).
     category: extra
     # screen capture on sway goes through PipeWire and the wlroots desktop portal on the user's D-Bus
-    packages: [obs-studio, obs-plugins, pipewire, wireplumber, xdg-desktop-portal, xdg-desktop-portal-wlr, dbus-user-session]
+    packages: [obs-studio, obs-plugins, pipewire, pipewire-pulse, wireplumber, xdg-desktop-portal, xdg-desktop-portal-wlr, dbus-user-session]
     gui: true
     commands:
       - label: Open OBS Studio

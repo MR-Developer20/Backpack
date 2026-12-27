@@ -4,3 +4,5 @@ set -e
 systemctl mask ModemManager.service apt-daily.timer apt-daily-upgrade.timer \
 	e2scrub_all.timer fstrim.timer bluetooth.service \
 	cups.service cups.socket cups-browsed.service || true
+# "LLDP neighbours" also promises CDP, which lldpd only speaks with -c
+if [ -f /etc/default/lldpd ]; then echo 'DAEMON_ARGS="-c"' >> /etc/default/lldpd; fi
