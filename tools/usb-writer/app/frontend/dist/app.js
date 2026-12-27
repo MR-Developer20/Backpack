@@ -132,8 +132,8 @@ function renderMode() {
   const d = drive();
   const canKeep = !!(d && d.persistence);
   if (!canKeep) {
+    if (d && state.keep) state.modeSet = false; // not the user's choice any more: ask the drive again on Refresh
     state.keep = false;
-    if (d) state.modeSet = false; // not the user's choice any more: ask the drive again on Refresh
   }
   modeDD.set([
     { value: "fresh", main: "Fresh install", sub: "Erase the drive, new persistence" },

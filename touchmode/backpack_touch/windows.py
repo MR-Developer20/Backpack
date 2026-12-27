@@ -135,6 +135,7 @@ class Frame:
         self.bar_con = None        # its sway container id
         self.frame_con = None      # the floating container holding both
         self.dialogs = []          # container ids of the app's other windows
+        self.tool = ""             # the manifest tool it was opened as
         self.unfulled = False      # its fullscreen request at start has been undone
 
 
@@ -152,6 +153,7 @@ class Windows(QObject):
         self._buf = b""
         self._proc = None
         self._deco = 5             # sway's title strip above the bar, measured once a bar is framed
+        self._tool = ""            # the tool just launched, for the next frame
         self._raised = False       # the frames are parked on workspace PARKED, the launcher is in view
         self._parked = {}          # container id -> name of the workspace it came from
         self._behind = ""          # title of the app window it then hides
@@ -278,6 +280,7 @@ class Windows(QObject):
         if self._raised:
             self.showApps()   # the new app comes to the front, with the others behind it as usual
         f = Frame(cid, pid, (geo.get("width", 0), geo.get("height", 0)))
+        f.tool, self._tool = self._tool, ""
         self._frames[cid] = f
         # float it at once where the frame will be, so it never flashes up tiled beside the launcher
         ws = self._workspace()
@@ -371,7 +374,7 @@ class Windows(QObject):
             if not self._frames:
                 self._raised = False   # nothing left behind the launcher
             self._update_behind()
-            QTimer.singleShot(500, lambda: self._adopt(f.pid))
+            QTimer.singleShot(500, lambda: self._adopt(f.pid, f.tool))
             if not self._frames and f'"app_id": "{TERM_APP_ID}"' in json.dumps(sway_get("get_tree")):
                 # sway ends the Terminal button's fullscreen when an app opens over it (`wireshark &`)
                 swaymsg(f'[app_id="^{TERM_APP_ID}$"] fullscreen enable')
@@ -395,7 +398,7 @@ class Windows(QObject):
                 swaymsg(f"[con_id={d}] floating disable, floating enable, resize set width {r['width']} px "
                         f"height {r['height']} px, move position {r['x'] - ws['x']} {r['y'] - ws['y']}")
 
-    def _adopt(self, pid):
+    def _adopt(self, pid, tool=""):
         """An app's framed window closed (a splash, the first of two windows) but another one is still
         open, floated as a dialog: frame that one."""
         if not pid or any(f.pid == pid for f in self._frames.values()):
@@ -404,6 +407,7 @@ class Windows(QObject):
         while todo:
             node = todo.pop(0)
             if node.get("pid") == pid and node.get("type") in ("con", "floating_con"):
+                self._tool = tool
                 self._new(dict(node, type="con"))
                 return
             todo += node.get("nodes", []) + node.get("floating_nodes", [])
@@ -527,6 +531,17 @@ class Windows(QObject):
     def behind(self):
         """The app window hidden behind the launcher ("" = none): Main.qml offers the way back to it."""
         return self._behind
+
+    @Slot(str)
+    def launched(self, tool_id):
+        """Open was pressed for a tool. One that runs already may not open a second window, nor come forward
+        itself: show the window it has. A new window comes in front of that as usual."""
+        known = [cid for cid, f in self._frames.items() if f.tool == tool_id]
+        self._tool = "" if known else tool_id
+        for cid in known:
+            self._frames[cid] = self._frames.pop(cid)   # last = in front
+        if known or self._raised:
+            self.showApps()
 
     @Slot()
     def showApps(self):

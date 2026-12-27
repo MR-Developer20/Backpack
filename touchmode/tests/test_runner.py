@@ -277,6 +277,19 @@ class Frames(unittest.TestCase):
         self.assertEqual(cmds[-1], f"{W.LAUNCHER} focus")
         self.assertNotIn("[con_id=1] focus", cmds)
 
+    def test_open_for_a_running_app_shows_its_own_window(self):
+        self.w.launched("epiphany")
+        for cid, pid in ((1, 100), (2, 200)):
+            self.w._new({"id": cid, "pid": pid, "type": "con", "app_id": "a"})
+        self.assertEqual([f.tool for f in self.w._frames.values()], ["epiphany", ""])
+        self.w.raiseLauncher()
+        self.sway.reset_mock()
+        self.w.launched("epiphany")
+        self.assertFalse(self.w.raised())
+        self.assertEqual(self.commands()[-1], "[con_id=1] focus")
+        self.w._new({"id": 3, "pid": 300, "type": "con", "app_id": "b"})   # not taken for a second Epiphany
+        self.assertEqual(self.w._frames[3].tool, "")
+
     def test_nothing_is_raised_once_the_last_app_closed(self):
         self.w._frames = {1: W.Frame(1, 100, (0, 0))}
         self.w.raiseLauncher()
