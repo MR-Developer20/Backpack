@@ -140,7 +140,7 @@ make release
   lightdm.conf.d/50-backpack.conf autologs straight into `backpack-touch`; `backpack-ui.service`
   still writes 60-backpack-touch.conf on `backpack.ui=touch` (harmless duplicate, keeps selftest
   TOUCH-CONF + `backpack.demo=` working). Selftest prints GUI-SESSION instead of DESKTOP-SESSION.
-  Not rebuilt/booted in this change: verify with `make clean build && make test-bios test-touch`.
+  Booted since from freshly built ISOs of both editions (QEMU, BIOS + UEFI menus, GUI self-test).
 - (ventoy SOLUTION) `make ventoy` (scripts/make-ventoy-iso.sh) now produces build/ventoy-dist/:
   the persistence-stripped ISO + `ventoy/ventoy.json` with Ventoy's **auto_memdisk** plugin
   (`{"auto_memdisk":["/backpack-ventoy.iso"]}`) + README-VENTOY.txt. The user copies BOTH to
@@ -211,9 +211,11 @@ make release
   tools whose command is missing (so the tab disappears without the deb) and `--print-cmds` /
   check-tools.sh skip them. GUI tools now launch via `sh -c "swaymsg fullscreen disable; exec …"`
   like the terminal buttons.
-  LTris (Debian `ltris`, GPL-2+, cmd `/usr/games/ltris` since /usr/games may be off the session PATH)
+  LTris (Debian `ltris`, GPL-2+, cmd `/usr/games/ltris2` since /usr/games may be off the session PATH)
   and GNOME Web (Debian `epiphany-browser`, GPL-3+, WebKitGTK, Wayland-native) are regular Extra tools, so the tab shows even when the eDEX deb was not built (only
-  `make build EDITION=extras` builds it, and release.yml makes a failure fatal on tags). Both are framed like every app window (see "app windows"; LTris opens at its own size); not yet checked on a booted ISO.
+  `make build EDITION=extras` builds it, and release.yml makes a failure fatal on tags). Both are framed like every app window (see "app windows"; LTris opens maximized too: Maximize then gives 60% of the
+  screen, because SDL reports a 1x1 size). LTris asks for fullscreen while it starts: windows._settle()
+  puts the frame right again.
 - (backpack field terminal look) GUI Mode is styled after Marc's "Backpack Field Terminal" design
   system (https://claude.ai/artifact/QBvYFJMqGGPx2XKYYL6tm2; the other "Field Terminal" system
   and a Settings switch between looks were dropped at his request). Theme.qml holds its tokens:
@@ -298,7 +300,9 @@ make release
   inputs (Makefile, Dockerfile, manifest/**, live/auto/**, package-lists, gen-package-list.py,
   fetch-upstream.sh, release.yml) plus a monthly `schedule` (new month = new key) run the ISO jobs
   only (no staging/ISO artifacts, writer jobs skipped); Run workflow on main also seeds. Tag pushes
-  ignore `paths`. PRs build the ISO only when those inputs (or scripts/release.sh) change; the PR
+  ignore `paths`. PRs build the ISO when those inputs change or scripts/release.sh, build-touchmode-deb.sh,
+  build-edex*.sh, tools/docker (eDEX), hooks/normal, archives or preseed do (the push list only seeds the cache and is
+  shorter on purpose); the PR
   `paths` list and the `changes` job regex must stay in sync. Tag builds of the extras edition set
   EDEX_REQUIRED=1 (Makefile): a failed eDEX-UI build fails the job instead of only warning;
   `make edex-deb` deletes the staged edex-ui deb first so a failed rebuild never ships the old one.
@@ -395,7 +399,7 @@ make release
   iso-* and usb-writer*, so build.log is no longer a release asset). Writer: ISOAsset(extras),
   DownloadISO(extras), `--download-iso --extras`, second "Download + Extras" button only when the release
   has an extras ISO. OBS screen capture: pipewire + xdg-desktop-portal-wlr + dbus-user-session in its
-  packages, sway.config exports WAYLAND_DISPLAY/XDG_CURRENT_DESKTOP to the user bus. Not yet ISO-boot tested.
+  packages, sway.config exports WAYLAND_DISPLAY/XDG_CURRENT_DESKTOP to the user bus. OBS and GNOME Web open framed on a booted ISO (QEMU); a screen capture itself is untested.
 - (build fixes) Hook 0200-cleanup deletes /usr/share/doc but keeps every `*/copyright` (licence
   notices must ship). `make ventoy` rm's the old build/ventoy-dist ISO first (xorriso exits 32 on an
   existing -outdev) and shows xorriso's output when it fails. Makefile logs `lb config` to
@@ -406,18 +410,21 @@ make release
 - (Stream Deck) deck.py + deckkeys.py draw and drive an Elgato deck: LAYOUTS per key count (6, 8, 15, 32) for the screens
   apps / nav / list / keypad; hardware = vendored python-elgato-streamdeck (_vendor/StreamDeck, see VENDORED.md) over
   `libhidapi-libusb0`, udev rule 70-backpack-streamdeck.rules. 8-key decks have one key for Run and Stop. Home while an app
-  covers the launcher calls windows.raiseLauncher(); then the bar has "Back to <app>" and Home on the deck returns to it
+  covers the launcher calls windows.raiseLauncher(): it parks the frames on sway workspace `_bp_apps` (a fullscreen launcher
+  would hide the on-screen keyboard; `move position` pulls a parked frame back, so _apply does nothing then); the bar has "Back to <app>" and Home on the deck returns to it
   (windows.showApps()). Without a deck: BACKPACK_DECK=dummy-15|dummy-6|dummy-32|dummy-plus|dummy-neo, and
   BACKPACK_DECK_SHOT=FILE.png saves the faces. Not tested on real hardware.
 - (output pane) runner._pane_text strips ANSI sequences and applies `\r` (a progress line replaces itself); a sequence cut at
   the end of a read is held back. Every QML Text is `textFormat: Text.PlainText` (tool output, SSIDs and file names are not
   markup). The running tool's pid is kept in a file so that `backpack-touch` can stop a tool left over when the launcher
-  died; sway.config starts the launcher in a loop, so a crash brings it back after 2 s.
+  died; sway.config starts the launcher in a loop, so a crash brings it back after 2 s and windows._adopt_leftovers()
+  frames the apps that were open. OutputPane: `follow` keeps it at the end until someone scrolls up; the text is re-assigned
+  every 1 MB because TextEdit keeps insert/remove for undo, without limit.
 - (manifest checks) Arg type `fixed` = a word that is always emitted and has no form field. Hook 0150-check-tools fails the
   ISO build when a manifest command is missing from the image.
 - (dialog focus) In windows.py a dialog that opens while its app is being framed takes the focus last: `_assemble` and the
   dialog branch of `_new` both focus it. When an app's framed window closes but another one stays, `_adopt` frames that one.
-- (writers) mkusb.sh, the GTK writer and the Go app leave 1 GiB (HEADROOM / `headroom`) before p3 so a bigger image fits an
+- (writers) mkusb.sh, the GTK writer and the Go app leave 1 GiB (HEADROOM / `headroom`) before p3 when it fits (else they log a note) so a bigger image fits an
   update that keeps persistence. mkusb.sh reads labels with `blkid -p` (lsblk needs udev). The Go app's confirm sheet writes
   the request it showed, whatever changed behind it. `Newer` treats `v1.1.0-rc1` as older than `v1.1.0`; release.yml marks
   tags with `-` as pre-releases, so `releases/latest` skips them.

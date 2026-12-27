@@ -25,6 +25,7 @@ from .runner import SPLIT_APP_ID, TERM_APP_ID
 UNFRAMED_APP_IDS = {TERM_APP_ID, SPLIT_APP_ID}
 # the launcher's window (its bars share its app_id), marked so strays can be moved next to it
 LAUNCHER = '[app_id="^backpack-touch$" title="^Backpack Live$"]'
+PARKED = "_bp_apps"   # the workspace that holds the app frames while the launcher is in front of them
 LAUNCHER_MARK = "_bp_launcher"
 SWAY_MIN_H = 60   # sway's MIN_SANE_H for a tiled container
 DEBUG = bool(os.environ.get("BACKPACK_WINDOWS_DEBUG"))
@@ -150,7 +151,8 @@ class Windows(QObject):
         self._buf = b""
         self._proc = None
         self._deco = 5             # sway's title strip above the bar, measured once a bar is framed
-        self._full = False         # the launcher is fullscreen, i.e. in front of the frames
+        self._raised = False       # the frames are parked on workspace PARKED, the launcher is in view
+        self._parked = {}          # container id -> name of the workspace it came from
         self._behind = ""          # title of the app window it then hides
 
     def watch(self, window):
@@ -167,6 +169,28 @@ class Windows(QObject):
         p.finished.connect(lambda *_: QTimer.singleShot(2000, self.start))   # sway restarted the IPC
         p.start("swaymsg", ["-m", "-r", "-t", "subscribe", '["window","output"]'])
         self._proc = p
+        self._adopt_leftovers(20)
+
+    def _adopt_leftovers(self, tries):
+        """Windows that were open before this launcher: after a crash sway.config starts it again, and
+        its window may even have opened inside an old frame. Frame them once our own window is there."""
+        tree = sway_get("get_tree") or {}
+        todo, windows = [tree], []
+        while todo:
+            node = todo.pop()
+            todo += node.get("nodes", []) + node.get("floating_nodes", [])
+            if node.get("pid") and node.get("type") in ("con", "floating_con"):
+                windows.append(node)
+        if not any(n["pid"] == os.getpid() and n.get("name") == "Backpack Live" for n in windows):
+            if tries:
+                QTimer.singleShot(300, lambda: self._adopt_leftovers(tries - 1))
+            return
+        known = {c for f in self._frames.values() for c in [f.app, *f.dialogs]}
+        for n in sorted(windows, key=lambda n: n["id"]):
+            if n["pid"] != os.getpid() and n["id"] not in known:
+                if self._workspace_name(tree, n["id"]) == PARKED:
+                    swaymsg(f"[con_id={n['id']}] move container to workspace current")
+                self._new(dict(n, type="con"))
 
     def _read(self):
         self._buf += bytes(self._proc.readAllStandardOutput().data())
@@ -188,9 +212,6 @@ class Windows(QObject):
             QTimer.singleShot(300, self._apply_all)
             return
         cid = con.get("id")
-        if con.get("name") == "Backpack Live" and con.get("app_id") == "backpack-touch":
-            self._full = bool(con.get("fullscreen_mode"))
-            self._update_behind()
         if change == "new":
             self._new(con)
         elif change == "close":
@@ -243,9 +264,16 @@ class Windows(QObject):
             h = int(ws["height"] * 0.6) if moved else min(geo.get("height") or 320, ws["height"])
             place = (f"[con_id={cid}] floating enable, border pixel 2, resize set width {w} px height {h} px, "
                      "move position center")
+            if self._raised:   # its app is parked behind the launcher: the dialog waits there with it
+                swaymsg(place)
+                self._park([cid])
+                return
             swaymsg(place, f"[con_id={cid}] focus")   # framing its app may have taken the focus
-            QTimer.singleShot(400, lambda: swaymsg(place))   # again once it has drawn at its first size
+            # again once it has drawn at its first size
+            QTimer.singleShot(400, lambda: None if self._raised else swaymsg(place))
             return
+        if self._raised:
+            self.showApps()   # the new app comes to the front, with the others behind it as usual
         f = Frame(cid, pid, (geo.get("width", 0), geo.get("height", 0)))
         self._frames[cid] = f
         # float it at once where the frame will be, so it never flashes up tiled beside the launcher
@@ -279,7 +307,8 @@ class Windows(QObject):
         """Put the bar above the app in one container, float it, give the bar its 5px strip."""
         f.bar_con = bar_con
         mark = f"_bp_frame_{f.app}"
-        swaymsg(f"[con_id={f.app}] mark --add {mark}",
+        swaymsg(f"[con_id={f.app}] fullscreen disable",   # LTris asks for it while it starts
+                f"[con_id={f.app}] mark --add {mark}",
                 f"[con_id={f.app}] split vertical",
                 f"[con_id={bar_con}] floating disable",   # it opened floating (sway.config), like every window
                 f"[con_id={bar_con}] move window to mark {mark}",
@@ -297,6 +326,23 @@ class Windows(QObject):
         self._apply(f)
         # a dialog that opened while the frame was made keeps the keyboard, and stays on top
         swaymsg(f"[con_id={f.dialogs[-1] if f.dialogs else f.app}] focus")
+        QTimer.singleShot(500, lambda: self._settle(f, 4))
+
+    def _settle(self, f, tries):
+        """A program that asks for fullscreen while it is being framed (SDL games) takes the whole frame
+        there, or leaves the bar at half of it. Look again shortly after, and put both right."""
+        if f.app not in self._frames or f.bar_con is None or self._raised:
+            return
+        tree = sway_get("get_tree") or {}
+        full = [c for c in (f.app, f.frame_con) if (find_node(tree, c) or {}).get("fullscreen_mode")]
+        bar = find_node(tree, f.bar_con) or {}
+        height = (bar.get("rect") or {}).get("height", 0) + (bar.get("deco_rect") or {}).get("height", 0)
+        if full or abs(height - self._bar_h(f)) > 1:
+            if full:
+                swaymsg(*(f"[con_id={c}] fullscreen disable" for c in full))
+            self._apply(f)
+        if tries:
+            QTimer.singleShot(700, lambda: self._settle(f, tries - 1))
 
     def _closed(self, cid):
         f = self._frames.pop(cid, None)
@@ -308,6 +354,9 @@ class Windows(QObject):
             if self._pending is f:   # it closed before sway showed its bar: frame the next app
                 self._pending = None
                 self._next_bar()
+            self._parked.pop(f.frame_con, None)
+            if not self._frames:
+                self._raised = False   # nothing left behind the launcher
             self._update_behind()
             QTimer.singleShot(500, lambda: self._adopt(f.pid))
             if not self._frames and f'"app_id": "{TERM_APP_ID}"' in json.dumps(sway_get("get_tree")):
@@ -324,7 +373,7 @@ class Windows(QObject):
     def _raise_dialogs(self, f):
         """Focusing a frame puts it on top of the app's own dialogs, a modal one included (the app then
         looks frozen). Floating a dialog again puts it back on top without taking the focus."""
-        tree = sway_get("get_tree") if f.dialogs else None
+        tree = sway_get("get_tree") if f.dialogs and not self._raised else None
         ws = self._workspace_of(f.app) if tree else None
         for d in f.dialogs if ws else []:
             node = find_node(tree, d)
@@ -379,6 +428,8 @@ class Windows(QObject):
     def _apply(self, f, ws=None):
         if f.frame_con is None or f.bar is None or f.bar_con is None:
             return   # not framed yet, or its bar went away
+        if self._raised:
+            return   # `move position` would pull it off its parking workspace; showApps() applies
         ws = ws or self._workspace_of(f.frame_con)
         if not ws:
             return
@@ -399,16 +450,35 @@ class Windows(QObject):
 
     def covered(self):
         """Does an app window hide the launcher? (Split frames leave half of it in view.)"""
-        return not self._full and any(f.state in ("max", "own") for f in self._frames.values())
+        return not self._raised and any(f.state in ("max", "own") for f in self._frames.values())
 
     def raised(self):
-        return self._full and bool(self._frames)
+        return self._raised and bool(self._frames)
+
+    @staticmethod
+    def _workspace_name(tree, con_id):
+        for a in find_ancestors(tree, con_id):
+            node = find_node(tree, a) or {}
+            if node.get("type") == "workspace":
+                return node.get("name")
+        return None
+
+    def _park(self, cons):
+        tree = sway_get("get_tree") or {}
+        for c in cons:
+            name = self._workspace_name(tree, c)
+            if name and name != PARKED:
+                self._parked[c] = name
+                swaymsg(f"[con_id={c}] move container to workspace {PARKED}")
 
     def raiseLauncher(self):
-        """Sway draws floating windows above tiled ones: only fullscreen puts the launcher in front."""
-        self._full = True
+        """Sway draws floating windows above tiled ones, so the frames go to a workspace out of view. (Not
+        fullscreen for the launcher: that would also cover the on-screen keyboard.)"""
+        self._raised = True
         self._update_behind()
-        swaymsg(f"{LAUNCHER} focus", f"{LAUNCHER} fullscreen enable")
+        for f in self._frames.values():
+            self._park([c for c in [f.frame_con or f.app, *f.dialogs] if c])
+        swaymsg(f"{LAUNCHER} focus")
 
     def _update_behind(self):
         title = ""
@@ -426,10 +496,14 @@ class Windows(QObject):
 
     @Slot()
     def showApps(self):
-        self._full = False
-        swaymsg(f"{LAUNCHER} fullscreen disable")
+        self._raised = False
+        for c, name in self._parked.items():   # in the order they were parked: a dialog lands above its app
+            swaymsg(f"[con_id={c}] move container to workspace {json.dumps(name)}")
+        self._parked = {}
+        self._apply_all()
         if self._frames:
-            swaymsg(f"[con_id={list(self._frames)[-1]}] focus")
+            f = list(self._frames.values())[-1]
+            swaymsg(f"[con_id={f.dialogs[-1] if f.dialogs else f.app}] focus")
         self._update_behind()
 
     # the bar's buttons

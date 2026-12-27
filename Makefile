@@ -49,7 +49,7 @@ edex-deb: ## eDEX-UI (Extra tab) -> live/config/packages.chroot/edex-ui_*.deb, i
 	rm -f live/config/packages.chroot/edex-ui_*.deb
 	$(DOCKER) build -t backpack-edex -f tools/docker/Dockerfile.edex tools/docker
 	$(DOCKER) run --rm -v $(CURDIR):/work -w /work/touchmode/edex backpack-edex sh /work/scripts/build-edex.sh
-	DOCKER=$(DOCKER) scripts/build-edex-deb.sh
+	DOCKER='$(DOCKER)' scripts/build-edex-deb.sh
 
 build: manifest fetch touch-deb docker-image
 	$(if $(filter extras,$(EDITION)),$(if $(filter 1,$(EDEX)),$(MAKE) edex-deb || { if [ "$(EDEX_REQUIRED)" = 1 ]; then echo "ERROR: eDEX-UI was not built and EDEX_REQUIRED=1"; exit 1; fi; echo "WARNING: eDEX-UI was not built; the Extra tab will not list it (EDEX=0 skips this step)"; }),rm -f live/config/packages.chroot/edex-ui_*.deb)

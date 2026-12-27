@@ -37,7 +37,7 @@ Sheet {
             TouchButton {
                 text: verb; command: parent.parent.command; color: Theme.dangerFill; textColor: Theme.inkOnDanger
                 commandMaxWidth: sheet.commandMax
-                onClicked: { var a = sheet.ask; sheet.ask = ""; sheet.act(a) }
+                onClicked: { var a = sheet.ask; if (a === "") return; sheet.ask = ""; sheet.act(a) }
             }
         }
     }

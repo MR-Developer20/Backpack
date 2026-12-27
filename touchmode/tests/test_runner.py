@@ -235,6 +235,61 @@ class Frames(unittest.TestCase):
         f.state = "a"   # split: half of the launcher is in view
         self.assertFalse(self.w.covered())
 
+    def commands(self):
+        return [c for call in self.sway.call_args_list for c in call.args]
+
+    def test_raising_parks_the_frames_and_leaves_them_there(self):
+        """Not fullscreen (it hides the on-screen keyboard); `move position` would pull a parked frame back."""
+        f = W.Frame(1, 100, (0, 0))
+        f.frame_con, f.bar_con, f.bar, f.dialogs = 10, 11, mock.MagicMock(), [5]
+        f.bar.property.return_value = 64
+        self.w._frames = {1: f}
+        rect = {"x": 0, "y": 0, "width": 1280, "height": 800}
+        tree = {"id": 0, "nodes": [{"id": 2, "type": "workspace", "name": "1", "rect": rect,
+                                    "floating_nodes": [{"id": 10, "nodes": [{"id": 11}, {"id": 1}]}, {"id": 5}]}]}
+        with mock.patch.object(W, "sway_get", return_value=tree):
+            self.w.raiseLauncher()
+            cmds = self.commands()
+            self.assertFalse([c for c in cmds if "fullscreen enable" in c])
+            for c in (10, 5):
+                self.assertIn(f"[con_id={c}] move container to workspace {W.PARKED}", cmds)
+            self.sway.reset_mock()
+            self.w._apply_all()
+            self.assertEqual(self.commands(), [])
+            self.w.showApps()
+            cmds = self.commands()
+        self.assertEqual(cmds[:2], ['[con_id=10] move container to workspace "1"', '[con_id=5] move container to workspace "1"'])
+        self.assertEqual(cmds[-1], "[con_id=5] focus")   # the dialog, not the app under it
+
+    def test_nothing_is_raised_once_the_last_app_closed(self):
+        self.w._frames = {1: W.Frame(1, 100, (0, 0))}
+        self.w.raiseLauncher()
+        self.w._closed(1)
+        self.w._frames = {2: W.Frame(2, 200, (0, 0))}
+        self.assertFalse(self.w.raised())
+        self.assertTrue(self.w.covered())
+
+    def test_windows_open_before_the_launcher_are_framed(self):
+        import os
+        tree = {"id": 0, "nodes": [{"id": 2, "type": "workspace", "name": "1", "floating_nodes": [
+            {"id": 10, "type": "floating_con", "nodes": [
+                {"id": 7, "type": "con", "pid": 100, "app_id": "app"},
+                {"id": 8, "type": "con", "pid": os.getpid(), "name": "Backpack Live"}]}]}]}
+        with mock.patch.object(W, "sway_get", return_value=tree), mock.patch.object(self.w, "_new") as new:
+            self.w._adopt_leftovers(0)
+        self.assertEqual([c.args[0]["id"] for c in new.call_args_list], [7])
+
+    def test_a_program_that_went_fullscreen_is_put_back(self):
+        f = W.Frame(1, 100, (0, 0))
+        f.frame_con, f.bar_con, f.bar = 10, 11, mock.MagicMock()
+        f.bar.property.return_value = 64
+        self.w._frames = {1: f}
+        tree = {"id": 10, "nodes": [{"id": 11, "rect": {"height": 400}}, {"id": 1, "fullscreen_mode": 1}]}
+        with mock.patch.object(W, "sway_get", return_value=tree), mock.patch.object(self.w, "_apply") as apply:
+            self.w._settle(f, 0)
+        self.assertEqual(self.commands(), ["[con_id=1] fullscreen disable"])
+        apply.assert_called_once_with(f)
+
 
 if __name__ == "__main__":
     unittest.main()

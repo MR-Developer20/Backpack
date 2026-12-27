@@ -809,6 +809,7 @@ class Deck(QObject):
         if isinstance(a, tuple):
             a, arg = a
         self._last_act = time.monotonic()
+        raised = self._windows is not None and self._windows.raised()   # before _activate() raises it
         if a != "keyboard":   # the on-screen keyboard types into the window that has focus: leave it there
             self._activate()
         screen = self.screen()
@@ -818,7 +819,7 @@ class Deck(QObject):
             self._editing = None
             self.request.emit("tool", arg)
             QTimer.singleShot(120, self.focusToolPane)
-        elif a == "home" and screen == "apps" and self._windows is not None and self._windows.raised():
+        elif a == "home" and screen == "apps" and raised:
             self._windows.showApps()   # Home once more, at home already: back to the app window
         elif a in ("home", "settings", "run", "stop", "keyboard"):
             if a in ("home", "settings"):

@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 const api = () => window.go.main.App;
 const GiB = 1024 ** 3;
 
-const state = { rel: null, info: null, iso: null, drives: [], sel: null, selKey: "", keep: false, size: 5, running: false, finished: false, phases: {}, t0: 0 };
+const state = { rel: null, info: null, iso: null, drives: [], sel: null, selKey: "", keep: false, modeSet: false, size: 5, running: false, finished: false, phases: {}, t0: 0 };
 
 function human(n) {
   let f = n;
@@ -21,7 +21,7 @@ function drive() { return state.drives.find((d) => d.path === state.sel) || null
 
 // what identifies the chosen drive: a different stick that gets the same path is not it
 function driveKey(d) { return `${d.path}|${d.size}|${d.id || ""}`; }
-function selectDrive(d) { state.sel = d ? d.path : null; state.selKey = d ? driveKey(d) : ""; }
+function selectDrive(d) { state.modeSet = false; state.sel = d ? d.path : null; state.selKey = d ? driveKey(d) : ""; }
 
 function maxSize() {
   const d = drive();
@@ -260,6 +260,7 @@ function onJob(e) {
     state.t0 = 0;
     if (!e.error) {
       state.finished = true;
+      state.modeSet = false; // the mode was chosen for this write
       for (const el of document.querySelectorAll(".phase")) el.className = "phase micro done";
       $("meter").firstElementChild.style.width = "100%";
       $("rate").textContent = "DONE";
@@ -286,7 +287,7 @@ async function refreshDrives(keepStatus) {
   if (!had && !keepStatus && state.drives.length === 1) selectDrive(state.drives[0]);
   const d = drive();
   if (!keepStatus) state.finished = false; // a manual refresh starts over: back to the "Ready" line
-  if (d && !had && !state.running && !keepStatus) state.keep = !!d.persistence; // newly picked, not re-read
+  if (d && !state.running && !keepStatus && !state.modeSet) state.keep = !!d.persistence; // unless the user chose the mode
   const status = $("status").textContent, cls = $("status").className;
   render();
   if (keepStatus) { $("status").textContent = status; $("status").className = cls; }
@@ -448,7 +449,7 @@ async function boot() {
   $("iso-pick").onclick = async () => setISO(await api().PickISO());
   $("refresh").onclick = () => refreshDrives(false);
   driveDD = dropdown($("drive-dd"), "drive", (v) => { selectDrive(state.drives.find((d) => d.path === v)); state.keep = !!(drive() && drive().persistence); state.finished = false; render(); });
-  modeDD = dropdown($("mode-dd"), "mode", (v) => { state.keep = v === "keep"; state.finished = false; render(); });
+  modeDD = dropdown($("mode-dd"), "mode", (v) => { state.keep = v === "keep"; state.modeSet = !!(drive() && drive().persistence); state.finished = false; render(); });
   $("size").oninput = (e) => { state.size = +e.target.value; render(); };
   $("size-dec").onclick = () => step(-1);
   $("size-inc").onclick = () => step(1);

@@ -5,7 +5,7 @@ python3 -m backpack_touch "$@"
 code=$?
 f="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/backpack-tool.pid"
 if [ -s "$f" ] && read -r pid < "$f"; then
-	sudo -n kill -TERM -- "-$pid" 2>/dev/null || kill -TERM -- "-$pid" 2>/dev/null
+	sudo -n kill -TERM -- "-$pid" 2>/dev/null || kill -s TERM -- "-$pid" 2>/dev/null
 	rm -f "$f"
 fi
 exit $code

@@ -30,13 +30,15 @@ iso "$A" 8 A; iso "$W/b.iso" 40 B; iso "$W/huge.iso" 1100 C; ln -s huge.iso "$W/
 echo junk > "$W/junk.iso"
 
 "$MK" --yes --iso "$A" --image "$IMG" --image-size 2G --size 200M > "$W/out" || { cat "$W/out"; die "image mode"; }
+if grep -q "^note:" "$W/out"; then die "a note although there is headroom"; fi
 [ "$(start_of "$IMG")" = $((8 * 2048 + 2097152)) ] || die "no headroom before persistence"
 dd if="$IMG" of="$W/p3" bs=1M skip=1032 count=200 status=none
 [ "$(blkid -s LABEL -o value "$W/p3")" = persistence ] || die "label"
 e2fsck -fn "$W/p3" > /dev/null 2>&1 || die "e2fsck"
 debugfs -R 'cat persistence.conf' "$W/p3" 2>/dev/null | grep -qx /var/lib/backpack || die "persistence.conf"
 ok "image mode, apostrophe in the paths, 1 GiB headroom"
-"$MK" --yes --iso "$A" --image "$W/small.img" --image-size 300M --size 200M > /dev/null
+"$MK" --yes --iso "$A" --image "$W/small.img" --image-size 300M --size 200M > "$W/out"
+grep -q "^note: no room for the usual 1 GB" "$W/out" || die "the missing headroom is not mentioned"
 [ "$(start_of "$W/small.img")" -lt 30000 ] || die "small target"
 ok "no headroom on a small target"
 refused "not an ISO 9660 image" "$MK" --yes --iso "$W/junk.iso" --image "$W/x.img"

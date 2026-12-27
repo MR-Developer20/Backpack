@@ -262,7 +262,8 @@ func Run(o Options, emit func(Event)) (err error) {
 		} else if o.Persist < MinPersist {
 			return fmt.Errorf("persistence of %s is too small: at least 64 MB", Human(o.Persist))
 		}
-		if pStart+headroom+want <= diskSectors {
+		room := pStart+headroom+want <= diskSectors
+		if room {
 			pStart += headroom
 		}
 		if pStart >= diskSectors {
@@ -275,6 +276,9 @@ func Run(o Options, emit func(Event)) (err error) {
 		}
 		if pSectors < want {
 			emit(Event{Log: fmt.Sprintf("Drive is smaller than requested: persistence will be %s", Human(int64(pSectors*sector)))})
+		}
+		if !room {
+			emit(Event{Log: "No room for the usual 1 GB of free space: a bigger release may not fit in an update later. Choose less persistence to keep that possible"})
 		}
 	}
 	if pStart > 1<<32-1 || pSectors > 1<<32-1 {

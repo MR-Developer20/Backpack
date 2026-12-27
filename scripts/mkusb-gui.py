@@ -69,7 +69,7 @@ def system_disks():
 
 def usb_disks():
     """[{path, label, size, has_persistence, mounted:[parts]}] for removable/USB whole disks."""
-    cols = "NAME,PATH,SIZE,MODEL,VENDOR,TRAN,RM,HOTPLUG,TYPE,LABEL,"
+    cols = "NAME,PATH,SIZE,MODEL,VENDOR,SERIAL,TRAN,RM,HOTPLUG,TYPE,LABEL,"
     out = _out(["lsblk", "-J", "-b", "-o", cols + "MOUNTPOINTS"])
     if not out:  # util-linux < 2.37 has no MOUNTPOINTS column
         out = _out(["lsblk", "-J", "-b", "-o", cols + "MOUNTPOINT"])
@@ -92,11 +92,16 @@ def usb_disks():
         disks.append({
             "path": d["path"],
             "size": int(d["size"]),
+            "serial": d.get("serial") or "",
             "label": f'{d["path"]}  —  {name}  ({human(int(d["size"]))})',
             "has_persistence": any(k.get("label") == "persistence" for k in kids),
             "mounted": mounted,
         })
     return disks
+
+
+def same_disk(a, b):
+    return all(a.get(k) == b.get(k) for k in ("path", "size", "serial"))
 
 
 class Win(Gtk.ApplicationWindow):
@@ -175,15 +180,15 @@ class Win(Gtk.ApplicationWindow):
         old = self.device()
         self.disks = usb_disks()
         labels = [d["label"] for d in self.disks] or ["(no USB drive found — plug one in and press Refresh)"]
-        # the chosen drive stays chosen (same path, same size); one that is gone is not quietly
+        # the chosen drive stays chosen (same path, size and serial); one that is gone is not quietly
         # replaced by another behind the Write button
-        same = [i for i, d in enumerate(self.disks) if old and (d["path"], d["size"]) == (old["path"], old["size"])]
+        same = [i for i, d in enumerate(self.disks) if old and same_disk(d, old)]
         only = 0 if (not self.disks or (len(self.disks) == 1 and old is None)) else Gtk.INVALID_LIST_POSITION
         self.loading = True   # set_model selects the first entry on its own
         self.dev_dd.set_model(Gtk.StringList.new(labels))
         self.dev_dd.set_selected(same[0] if same else only)
         self.loading = False
-        if same:
+        if same and self.disks[same[0]]["has_persistence"] == old["has_persistence"]:
             self.update_state()   # keeps the chosen mode
         else:
             self.on_device()
@@ -268,7 +273,7 @@ class Win(Gtk.ApplicationWindow):
 
     def start(self, d):
         # read the drive again: the desktop may have mounted it since, or it was swapped
-        now = next((x for x in usb_disks() if (x["path"], x["size"]) == (d["path"], d["size"])), None)
+        now = next((x for x in usb_disks() if same_disk(x, d)), None)
         if now is None:
             self.refresh()
             self.status.set_text("That drive is no longer there: choose again.")
@@ -342,6 +347,8 @@ class Win(Gtk.ApplicationWindow):
             self.status.set_text("Writing failed — see the log above.")
         msg = self.status.get_text()
         self.refresh()                 # partitions changed; keep the result message visible
+        if code == 0:
+            self.on_device()           # the mode was chosen for this write: the next one starts from the drive
         self.status.set_text(msg)
 
 

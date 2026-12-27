@@ -84,6 +84,7 @@ ApplicationWindow {
     // with a sheet open, Tab stays in it: the launcher's controls are under the scrim
     readonly property var sheetItem: settingsOpen ? settingsSheet : (wifiOpen ? wifiSheet : (monitorOpen ? monitorSheet : null))
     property var focusBefore: null
+    property bool ringBefore: false
     function inside(it, scope) { for (; it; it = it.parent) if (it === scope) return true; return false }
     function keepInSheet() {
         var it = activeFocusItem
@@ -94,10 +95,12 @@ ApplicationWindow {
     onSheetItemChanged: {
         var it = activeFocusItem
         if (sheetItem) {
-            if (it && !inside(it, Overlay.overlay)) { focusBefore = it; sheetItem.forceActiveFocus() }
+            if (it && !inside(it, Overlay.overlay)) { focusBefore = it; ringBefore = it.visualFocus === true }
+            if (!inside(it, sheetItem)) sheetItem.forceActiveFocus()
         } else {   // back to where it was; not into a text field, which would bring the on-screen keyboard up
             if (focusBefore && focusBefore.activeFocusOnTab && focusBefore.visible && focusBefore.cursorVisible === undefined)
-                focusBefore.forceActiveFocus(Qt.TabFocusReason)
+                focusBefore.forceActiveFocus(ringBefore ? Qt.TabFocusReason : Qt.OtherFocusReason)
+            else toolPane.forceActiveFocus()   // never leave it on a hidden button (Shut down): Enter would press it
             focusBefore = null
         }
     }
@@ -537,7 +540,7 @@ ApplicationWindow {
             else if (action === "keyboard") system.toggleKeyboard()
             else if (action === "reboot") system.reboot()
             else if (action === "cli") settings.switchToCli()
-            else system.poweroff()
+            else if (action === "poweroff") system.poweroff()
         }
     }
 

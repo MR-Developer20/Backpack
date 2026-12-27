@@ -137,10 +137,11 @@ scripts/mkusb.sh --dry-run /dev/sdX   # print every command without touching the
 `mkusb.sh` refuses disks larger than 256 GB without `--force`, refuses the running system disk,
 and asks you to type the device name to confirm. **It erases the target disk.**
 
-All the writers leave 1 GB free between the system and the persistence partition, so a later,
-bigger release still fits with `KEEP=1`. Sticks written before this have no such gap: when a new
-image is too big for one, the writer says so and changes nothing. Copy your files off, then write
-the stick from scratch.
+All the writers leave 1 GB free between the system and the persistence partition when the drive has
+room for it (on an 8 GB stick: up to 5 GB of persistence), so a later, bigger release still fits
+with `KEEP=1`. Sticks filled to the limit or written before this have no such gap: when a new
+image is too big for one, the writer says so and changes nothing. Copy your files off, then
+write the stick from scratch.
 
 ### Backpack USB Writer for Linux, Windows and macOS
 

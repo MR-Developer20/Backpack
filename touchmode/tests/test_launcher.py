@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 os.environ.setdefault("BACKPACK_MANIFEST", str(ROOT / "manifest" / "tools.yaml"))
 
 import yaml
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Q_ARG, QMetaObject, Qt, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
@@ -313,6 +313,68 @@ class Launcher(unittest.TestCase):
         self.win.setProperty("settingsOpen", False)
         QTest.qWait(100)
         self.assertEqual(self.win.activeFocusItem(), run)
+
+    def test_closing_a_question_leaves_no_hidden_button_focused(self):
+        """Enter would press it: the hidden button is Shut down."""
+        sheet = lambda: self.win.property("sheetItem")
+        self.open("nmap")
+        self.items(lambda it: it.inherits("QQuickTextInput"))[0].forceActiveFocus()
+        for _ in range(2):
+            self.win.setProperty("settingsOpen", True)
+            QTest.qWait(200)
+            s = sheet()
+            while s is not None and s.property("ask") is None:
+                s = s.parentItem() or s.parent()
+            settings = s or next(o for o in self.win.findChildren(type(sheet())) if o.property("ask") is not None)
+            settings.setProperty("ask", "poweroff")
+            QTest.qWait(100)
+            button = self.items(lambda it: it.property("text") == "Shut down" and it.property("command") is not None)[-1]
+            button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+            self.win.setProperty("settingsOpen", False)
+            QTest.qWait(200)
+            it = self.win.activeFocusItem()
+            self.assertIsNotNone(it)
+            self.assertTrue(it.isVisible())
+            self.assertFalse(it.property("text") == "Shut down")
+
+    def test_a_tapped_button_gets_no_focus_ring_back(self):
+        self.open("nmap")
+        for reason, ring in ((Qt.FocusReason.MouseFocusReason, False), (Qt.FocusReason.TabFocusReason, True)):
+            run = self.button("Run")
+            self.items(lambda it: it.objectName() == "toolPane")[0].forceActiveFocus()
+            run.forceActiveFocus(reason)
+            self.win.setProperty("settingsOpen", True)
+            QTest.qWait(150)
+            self.win.setProperty("settingsOpen", False)
+            QTest.qWait(150)
+            self.assertEqual(self.win.activeFocusItem(), run)
+            self.assertEqual(run.property("visualFocus"), ring)
+
+    def test_output_follows_until_someone_scrolls(self):
+        self.open("nmap")
+        pane = self.items(lambda it: it.objectName() == "outputPane")[0]
+        flick = next(i for i in self.items(lambda it: it.inherits("QQuickFlickable")) if i.parentItem() == pane)
+        at_end = lambda: abs(flick.property("contentY") - max(0, flick.property("contentHeight") - flick.height())) < 2
+        add = lambda n: (QMetaObject.invokeMethod(pane, "append", Q_ARG("QVariant", "line\n" * n)), QTest.qWait(50))
+        QMetaObject.invokeMethod(pane, "clear")
+        add(200)
+        self.assertTrue(at_end())
+        self.win.resize(1280, 600)   # Split and the on-screen keyboard shorten the pane
+        QTest.qWait(150)
+        self.assertTrue(at_end())
+        add(5)
+        self.assertTrue(at_end())
+        self.win.resize(1280, 800)
+        QTest.qWait(150)
+        pane.setProperty("follow", False)
+        flick.setProperty("contentY", 0)
+        add(5)
+        self.assertEqual(flick.property("contentY"), 0)
+        for _ in range(12):   # past the point where the text is assigned anew
+            add(20000)
+        self.assertLessEqual(len(pane.property("text")), 150000 + 100000)
+        self.assertLess(pane.property("written"), 1000000)
+        QMetaObject.invokeMethod(pane, "clear")
 
     def test_ssid_is_shown_literally(self):
         self.win.setProperty("wifiOpen", True)

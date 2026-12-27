@@ -55,9 +55,10 @@ plan() {  # TARGET_BYTES [SFDISK_LINE]
     LAYOUT="$2"
   else
     LAYOUT="$(( ((ISO_BYTES + 1048575) / 1048576) * 2048 + HEADROOM )),$SIZE,L"
-    fits "$1" "$LAYOUT" || LAYOUT=",$SIZE,L"
+    fits "$1" "$LAYOUT" || { LAYOUT=",$SIZE,L"; NOTE=1; }
   fi
   fits "$1" "$LAYOUT" || { echo "no room for the persistence partition ($LAYOUT) after the ISO: nothing was written; try a smaller --size" >&2; exit 2; }
+  [ -z "${NOTE:-}" ] || echo "note: no room for the usual 1 GB of free space: a bigger release may not fit in an update later. A smaller --size keeps that possible."
 }
 printf '%s\n' /home /var/lib/backpack /etc/NetworkManager > "$CONF_DIR/persistence.conf"
 
