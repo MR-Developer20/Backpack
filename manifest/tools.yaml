@@ -92,7 +92,7 @@ tools:
       - label: Show neighbours
         cmd: lldpcli
         args:
-          - {name: show, type: choice, default: "neighbors", options: ["neighbors", "interfaces", "chassis"], required: true, label: "Show"}
+          - {name: show, type: choice, default: "neighbors", options: ["neighbors", "interfaces", "chassis"], required: true, flag: "show", label: "Show"}
         needs_root: true
   - id: ipscan
     name: Angry IP Scanner
@@ -213,6 +213,7 @@ tools:
           - {name: interface, type: interface, label: "Interface", options: ["any"], default: "any", required: true, flag: "-i"}
           - {name: count, type: int, default: 50, flag: "-c", label: "Packets"}
           - {name: no_resolve, type: flag, default: true, flag: "-n", label: "No DNS lookups"}
+          - {name: line_buffered, type: flag, default: true, flag: "-l", label: "Stream output (line-buffered)"}
           - {name: filter, type: string, default: "", required: false, label: "Filter"}
         needs_root: true
   - id: tshark
@@ -226,6 +227,7 @@ tools:
         args:
           - {name: interface, type: interface, label: "Interface", options: ["any"], default: "any", required: true, flag: "-i"}
           - {name: count, type: int, default: 50, flag: "-c", label: "Packets"}
+          - {name: line_buffered, type: flag, default: true, flag: "-l", label: "Stream output (line-buffered)"}
           - {name: filter, type: string, default: "", required: false, flag: "-f", label: "Capture filter"}
         needs_root: true
   - id: wireshark
@@ -250,6 +252,7 @@ tools:
         args:
           - {name: interface, type: interface, label: "Interface", options: ["any"], default: "any", required: true, flag: "-d"}
           - {name: quiet, type: flag, default: true, flag: "-q", label: "Quiet"}
+          - {name: line_buffered, type: flag, default: true, flag: "-l", label: "Stream output (line-buffered)"}
           - {name: pattern, type: string, default: "GET", required: true, label: "Pattern"}
           - {name: filter, type: string, default: "tcp port 80", required: false, label: "BPF filter"}
         needs_root: true

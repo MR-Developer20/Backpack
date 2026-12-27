@@ -10,15 +10,17 @@ open sheet if there is one) and Select sends Space, so every control the keyboar
 from the deck. Dropdowns open by themselves when the deck moves focus onto them.
 
 Hardware access is the vendored python-elgato-streamdeck (_vendor/StreamDeck) over libhidapi; the
-udev rule 70-streamdeck.rules gives the logged-in user the device. No deck, no library, no
+udev rule 70-backpack-streamdeck.rules gives the logged-in user the device. No deck, no library, no
 permission: the launcher runs as before. Test hook: BACKPACK_DECK=dummy-15|dummy-6|dummy-32|
 dummy-plus|dummy-neo uses the library's dummy transport (no USB), BACKPACK_DECK_SHOT=FILE.png
 saves the deck's faces on every change.
 """
 import os
+import shutil
 import sys
+import time
 
-from PySide6.QtCore import Property, QObject, QRectF, Qt, QTimer, Signal, Slot, QEvent, QMetaObject
+from PySide6.QtCore import Property, QObject, QProcess, QRectF, Qt, QTimer, Signal, Slot, QEvent, QMetaObject
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from shiboken6 import getCppPointer
 
@@ -147,6 +149,9 @@ class Deck(QObject):
         self._held_cleared = False
         self._screen = ""
         self._strip_sent = None
+        self._deck_focus = False      # True while the deck itself moves focus (select-all is for that only)
+        self._open_errors = set()     # (deck, error) already logged: "cannot open" once, not every scan
+        self._last_act = -1e9         # time.monotonic() of the last deck action
 
         self._keySig.connect(self._on_key)
         self._dialSig.connect(self._on_dial)
@@ -170,7 +175,13 @@ class Deck(QObject):
     def setLauncher(self, tool_id, section, sheet):
         if section != self._section:
             self._page[section] = 0
+        opened = sheet != "" and sheet != self._sheet
         self._tool, self._section, self._sheet = tool_id, section, sheet
+        if opened and self._deck is not None and time.monotonic() - self._last_act < 2.0:
+            # the deck opened a sheet (its Settings key, or Select on Wi-Fi / the meter): focus moves
+            # into it, so Select never presses the control behind the scrim. A sheet a finger opened
+            # keeps focus where it was; Select then moves it in (see _act).
+            QTimer.singleShot(0, self.focusSheet)
         self.refresh()
 
     def attach(self, window):
@@ -197,7 +208,8 @@ class Deck(QObject):
     def _hotplug(self):
         if self._deck is not None:
             try:
-                if self._deck.connected():
+                # still plugged in AND still open: the library closes the device after a read error
+                if self._deck.connected() and self._deck.is_open():
                     return
             except Exception:
                 pass
@@ -215,11 +227,20 @@ class Deck(QObject):
         for d in decks:
             try:
                 d.open()
+            except Exception as e:   # busy, or no permission (udev rule missing): try again later
+                self._log_open_error(d, e)
+                continue
+            try:
                 d.reset()
                 d.set_brightness(70)
-            except Exception as e:   # busy, or no permission (udev rule missing): try again later
-                print("backpack-deck: cannot open %s: %s" % (d.deck_type(), e), file=sys.stderr)
+            except Exception as e:   # opened but not answering: let it go, so it is not left claimed
+                self._log_open_error(d, e)
+                try:
+                    d.close()
+                except Exception:
+                    pass
                 continue
+            self._open_errors.clear()
             self._deck = d
             self._name = d.deck_type()
             self._layout = LAYOUTS[layout_for(d.key_count())]
@@ -234,9 +255,25 @@ class Deck(QObject):
             self.refresh()
             return
 
+    def _log_open_error(self, d, e):
+        """Say once per device and error, not on every 2 s scan."""
+        try:
+            where = d.id()
+        except Exception:
+            where = ""
+        key = (where or d.deck_type(), str(e))
+        if key not in self._open_errors:
+            self._open_errors.add(key)
+            print("backpack-deck: cannot open %s %s: %s" % (d.deck_type(), where, e), file=sys.stderr)
+
     def _close(self):
         d, self._deck = self._deck, None
         self._poll.stop()
+        # a held arrow or Delete must not keep acting once the deck is gone
+        self._repeat.stop()
+        self._repeat_wait.stop()
+        self._hold.stop()
+        self._pressed = self._pressed_action = None
         if d is not None:
             try:
                 d.reset()
@@ -254,7 +291,12 @@ class Deck(QObject):
         fi = self._focus_item()
         role = role_of(fi)
         if role == "ip" and not same(fi, self._last_focus):
-            self._begin_editing(fi)
+            # the keypad (and its select-all) only when the deck moved focus here; a tap, a mouse
+            # click or the window coming back to the front leaves the field's text alone
+            if self._deck_focus and self._deck is not None:
+                self._begin_editing(fi)
+            elif not same(fi, self._editing):
+                self._editing = None
         elif role != "ip":
             self._editing = None
         if role == "dropdown" and self._last_role == "list":
@@ -375,11 +417,49 @@ class Deck(QObject):
     def _focus(self, it, open_lists=True):
         if self._system is not None:
             self._system._touch = False   # focus from the deck never pops up the on-screen keyboard
-        it.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        self._deck_focus = True
+        try:
+            it.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        finally:
+            self._deck_focus = False
         self._reveal(it)
         if open_lists and role_of(it) == "dropdown" and not prop(it, "deckListOpen"):
             QMetaObject.invokeMethod(it, "deckOpenList")
         self.refresh()
+
+    @staticmethod
+    def _inside(it, scope, skip=None):
+        """Is `it` in `scope` (and not under `skip`, the overlay when no sheet is open)?"""
+        found = False
+        while it is not None:
+            if skip is not None and same(it, skip):
+                return False
+            if same(it, scope):
+                found = True
+            it = it.parentItem()
+        return found
+
+    def focusSheet(self):
+        """Focus the first control of the open sheet, unless focus is in it already."""
+        if self._window is None or self._deck is None or not self._sheet:
+            return
+        scope, skip = self._scope()
+        if skip is not None:   # no sheet in the overlay (yet)
+            return
+        items = self._focusables(scope)
+        if items and self._current(items) is None:
+            self._focus(self._first(items), open_lists=False)
+
+    def _activate(self):
+        """Bring the launcher to the front when another window (a terminal, a GUI tool) has focus:
+        Qt only delivers keys and shows focus in the active window."""
+        w = self._window
+        if w is None or w.isActive():
+            return
+        if os.environ.get("SWAYSOCK") and shutil.which("swaymsg"):
+            from .windows import LAUNCHER
+            QProcess.startDetached("swaymsg", [LAUNCHER + " focus"])
+        w.requestActivate()
 
     def _move(self, d):
         if self._window is None:
@@ -624,6 +704,9 @@ class Deck(QObject):
         self.refresh()
 
     def _repeat_tick(self):
+        if self._deck is None:
+            self._repeat.stop()
+            return
         if self._pressed is not None and self._pressed_action in ARROWS:
             self._act(self._pressed_action)
 
@@ -660,6 +743,8 @@ class Deck(QObject):
     def _act(self, a, arg=None):
         if isinstance(a, tuple):
             a, arg = a
+        self._last_act = time.monotonic()
+        self._activate()
         screen = self.screen()
         fi = self._focus_item()
         role = role_of(fi)
@@ -695,7 +780,14 @@ class Deck(QObject):
             else:
                 self._move(a)
         elif a == "select":
-            if screen == "list":
+            scope, skip = self._scope()
+            if screen != "list" and not self._inside(fi, scope, skip):
+                # focus is behind the open sheet (or nowhere): Select moves it into the sheet instead
+                # of pressing what the sheet covers
+                items = self._focusables(scope, skip)
+                if items:
+                    self._focus(self._first(items))
+            elif screen == "list":
                 self._send_key(Qt.Key.Key_Return, "\r")
             elif role == "text":
                 self.request.emit("keyboard", "")

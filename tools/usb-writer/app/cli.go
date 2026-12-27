@@ -38,9 +38,13 @@ func cli(args []string) int {
 	size := fs.String("size", "5G", "persistence partition size (fresh install)")
 	keep := fs.Bool("keep-persistence", false, "update the system only: keep the existing persistence partition")
 	force := fs.Bool("force", false, "allow drives larger than 256 GB")
+	expSize := fs.Int64("expect-size", 0, "refuse unless the drive has exactly this many bytes (as --list -v shows; used by the window)")
+	expID := fs.String("expect-id", "", "refuse unless the drive has this serial number / id (as --list -v shows; used by the window)")
+	diskImage := fs.Bool("allow-disk-image", false, "testing only: accept an attached disk image (loop / hdiutil device) as the drive")
 	yes := fs.Bool("yes", false, "do not ask for confirmation")
 	jsonOut := fs.String("json", "", "append progress events as JSON lines to this file (used by the window)")
 	list := fs.Bool("list", false, "list USB drives and exit")
+	verbose := fs.Bool("v", false, "with --list: also show each drive's exact size and id")
 	ver := fs.Bool("version", false, "print the version and exit")
 	upd := fs.Bool("update", false, "replace this program with the newest release and exit")
 	getISO := fs.Bool("download-iso", false, "download the newest release's ISO into Downloads and exit")
@@ -73,6 +77,9 @@ func cli(args []string) int {
 			extra := ""
 			if d.Persistence {
 				extra = "  [persistence]"
+			}
+			if *verbose {
+				extra += fmt.Sprintf("  [size %d, id %q]", d.Size, d.ID)
 			}
 			fmt.Printf("%-22s %-9s %-5s %s%s\n", d.Path, flash.Human(d.Size), d.Bus, d.Name, extra)
 		}
@@ -118,7 +125,9 @@ func cli(args []string) int {
 		fs.Usage()
 		return 2
 	}
-	o := flash.Options{ISO: *iso, Device: fs.Arg(0), Keep: *keep, Force: *force}
+	flash.AllowDiskImage = *diskImage
+	o := flash.Options{ISO: *iso, Device: fs.Arg(0), Keep: *keep, Force: *force,
+		Expect: flash.Expect{Size: *expSize, ID: *expID}}
 	if o.ISO == "" {
 		if info := findDefaultISO(); info != nil {
 			o.ISO = info.Path

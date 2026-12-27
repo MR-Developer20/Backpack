@@ -67,6 +67,13 @@ make release
 - QEMU: `scripts/test-qemu.sh [--uefi] [--headless] [--direct --append "..."] [--disk IMG] [--touch]`;
   serial log `build/logs/serial-<tag>.log`, screenshots `build/shots/<tag>.png`. Selftest unit
   (`backpack-selftest`, VM-only, writes to ttyS0) prints BOOTTIME / TOOLS / MISSING / PERSIST-MARKER-*.
+  It runs only when asked (every VM has a /dev/ttyS0): `ConditionKernelCommandLine=|backpack.selftest`
+  OR `ConditionCredential=|backpack.selftest`. test-qemu.sh passes both: `backpack.selftest` in --direct
+  appends, and for menu boots (BIOS/UEFI/--disk, where nothing can be appended) the SMBIOS OEM string
+  `-smbios type=11,value=io.systemd.credential:backpack.selftest=1`, which systemd (>= 252, trixie has 257)
+  imports as a system credential in VMs. Verified the string reaches the guest DMI table under SeaBIOS and
+  OVMF (busybox initrd); the systemd import itself is not yet checked on a booted ISO. A boot without
+  either marker (a user's VM) no longer runs it. Make targets pass `--iso $(ISO)` (EDITION-aware).
 - `--apt-recommends false` drops live-config's Recommends: **`user-setup` is required** or the
   live user is never created (LightDM then tries the greeter, nothing autologs in). base.list.chroot
   lists it explicitly. Debug a running VM without rebuilding: `scripts/test-qemu.sh --keep-alive 150`
@@ -106,6 +113,7 @@ make release
   Plymouth cost: +74 MiB (plymouth-label pulls pango/cairo/fonts) but **no boot-time regression**
   (BIOS desktop 21.1s vs 21.4s before). `splash` added to bootappend.
 - `make release` -> build/release/backpack-live-<UTCdate>-amd64.iso + SHA256SUMS (scripts/release.sh).
+  SHA256SUMS lists only the ISO staged by that run (stale ISOs in build/release/ are left out).
 - Final ISO: 1023 MiB (target < 1.5 GB). README.md documents build/test/USB/add-a-tool/persistence.
 
 - (ventoy diagnosis) Reproduced the user's failure with REAL Ventoy 1.1.17 in QEMU UEFI.
@@ -179,7 +187,7 @@ make release
   touchmode/backpack_touch/manifest.py: Network = the six network categories, Data = `disks`,
   `recovery`, `files`, `transfer` (also listed in scripts/gen-package-list.py CATEGORIES). Reboot/
   Shutdown moved from the top bar into SettingsSheet.qml (gear button). Settings QObject
-  (settings.py): `uiScale` 0.75–1.6 saved to ~/.config/backpack/gui.json and bound to
+  (settings.py): `uiScale` 0.5–1.6 saved to ~/.config/backpack/gui.json and bound to
   `Theme.scale`; every size in QML comes from Theme (`Theme.s(px)`), and `compact` triggers at
   `width < Theme.s(1100)`. **Load to RAM** = `sudo -n python3 -m backpack_touch.toram run`: copies
   the squashfs behind live-boot's read-only loop device into a tmpfs at /run/backpack-ram, swaps the
@@ -203,7 +211,7 @@ make release
   like the terminal buttons.
   LTris (Debian `ltris`, GPL-2+, cmd `/usr/games/ltris` since /usr/games may be off the session PATH)
   and GNOME Web (Debian `epiphany-browser`, GPL-3+, WebKitGTK, Wayland-native) are regular Extra tools, so the tab shows even when the eDEX deb was not built (make build and
-  release.yml don't build it). Both are framed like every app window (see "app windows"; LTris opens at its own size); not yet checked on a booted ISO.
+  the normal edition never builds it; `EDITION=extras` does, and release.yml makes that failure fatal on tags). Both are framed like every app window (see "app windows"; LTris opens at its own size); not yet checked on a booted ISO.
 - (backpack field terminal look) GUI Mode is styled after Marc's "Backpack Field Terminal" design
   system (https://claude.ai/artifact/QBvYFJMqGGPx2XKYYL6tm2; the other "Field Terminal" system
   and a Settings switch between looks were dropped at his request). Theme.qml holds its tokens:
@@ -223,7 +231,7 @@ make release
   CLI Mode = amber); `selected: true` = the design's 2px accent border (toggled chips, Split,
   Keyboard, the gear while Settings is open, the selected tile and Wi-Fi row; a focused text field
   likewise); keyboard focus = 2px acid ring 2px outside. One filled primary per view (Run / Connect /
-  Load to RAM / Open); command and choice chips are outline-selected. UI size range 0.75–1.6, the
+  Load to RAM / Open); command and choice chips are outline-selected. UI size range 0.5–1.6, the
   slider applies live. Sheets (Settings, System monitor, Wi-Fi) share Sheet.qml (scrim over the whole
   window via `parent: Overlay.overlay`, hull panel cut-lg padded space-6, title + micro facts strip,
   scrolls with BpScrollBar placed in the right padding) and SheetHeading.qml (uppercase label +
@@ -246,7 +254,9 @@ make release
   `<name>` slot with placeholders=True = the chip's `template`); runner.commandLine() returns it and
   Main.updateRunLine() re-runs it on ToolForm.changed / chip / tool change; the Run row echoes it as
   `$ …` (phosphor) beside the micro status strip (LAUNCHED also for gui/tty tools, which now emit
-  `started`); Stop shows `kill -TERM <pid>` with runner.pid. Settings: Load to RAM = settings.ramCommand,
+  `started`); Stop shows `kill -TERM <pid>` with runner.pid. Streamed tools run in their own session (QProcess CreateNewSession), so pid = pgid; Stop is
+  asynchronous: SIGTERM to the group (`sudo -n kill` for sudo'd tools), SIGKILL after 1.5 s, and the run ends
+  with runner `stopped` (STOPPED, not EXIT 15); runner.stopCommand is the exact line (`kill -TERM -- -<pgid>`). Settings: Load to RAM = settings.ramCommand,
   Switch to CLI Mode = settings.cliCommand (`[sudo -n ]backpack-cli-mode`, a 2-line sh script in
   touchmode/bin shipped by the deb: `systemctl isolate multi-user.target && chvt 1`), Reboot/Shut down =
   system.rebootCommand/poweroffCommand (`[sudo -n ]systemctl reboot|poweroff`; the live user has
@@ -278,10 +288,19 @@ make release
   -> GitHub release with SHA256SUMS; workflow_dispatch builds artifacts only. The USB writer is not
   self-contained: it uses the host's python3-gi/GTK 4. Its AppRun copies the scripts out of the
   AppImage mount before running, because pkexec'd root cannot read a user FUSE mount.
-  ISO job speedups: no runner disk cleanup (it cost 2-3 min), live/cache/packages.* kept in
-  actions/cache (monthly key; tag runs can only read caches saved on main, so run release once on
-  main to seed it), lb output followed live + build-log artifact, 45 min timeout. PRs build the
-  ISO only when release.yml or scripts/release.sh changed.
+  ISO job speedups: no runner disk cleanup (it cost 2-3 min), live/cache/packages.* kept in the
+  Actions cache, lb output followed live + build-log artifact, 60 min timeout.
+  Cache: tag and PR runs can only READ caches saved on main (not each other's), so only runs on
+  refs/heads/main save (actions/cache/restore + cache/save, no run_id in the key: key =
+  edition + month + hashFiles(manifest/tools.yaml, package-lists, live/auto/config); restore-keys =
+  same edition+month prefix). Seeding: `push: branches: [main]` limited by `paths` to the ISO build
+  inputs (Makefile, Dockerfile, manifest/**, live/auto/**, package-lists, gen-package-list.py,
+  fetch-upstream.sh, release.yml) plus a monthly `schedule` (new month = new key) run the ISO jobs
+  only (no staging/ISO artifacts, writer jobs skipped); Run workflow on main also seeds. Tag pushes
+  ignore `paths`. PRs build the ISO only when those inputs (or scripts/release.sh) change; the PR
+  `paths` list and the `changes` job regex must stay in sync. Tag builds of the extras edition set
+  EDEX_REQUIRED=1 (Makefile): a failed eDEX-UI build fails the job instead of only warning;
+  `make edex-deb` deletes the staged edex-ui deb first so a failed rebuild never ships the old one.
 - (boot menu, Backpack Field Terminal) BIOS + UEFI menus restyled to the GUI Mode look "Backpack Field Terminal"
   (JetBrains Mono, acid/cyan, chamfered corners). Art is generated by `tools/assets/gen-bootmenu.sh` (ImageMagick +
   grub-mkfont; OFL JetBrains Mono in tools/assets/fonts/): syslinux 640x480 splash.png + stdmenu.cfg colours, and a GRUB theme in
@@ -325,6 +344,12 @@ make release
   write the stick is unmounted again and powered off (udisksctl power-off, else eject), like macOS ejects. ISO
   downloads go to XDG_DOWNLOAD_DIR (user-dirs.dirs) when set. CI writes a loop device as root (TestLoopDevice,
   BACKPACK_TEST_LOOP; `allowLoop` lets openDisk take a loop device in tests only).
+  Target re-check: the window sends the chosen drive's size + id (serial; model on macOS) as `--expect-size/--expect-id`;
+  openDisk re-runs the ListDrives filter (also without them: the CLI only writes listed drives) before unmounting
+  anything. Linux system disks = findmnt -nvo SOURCE of / /boot /boot/efi /usr /run/live/medium + swap, walked up with
+  lsblk -s; macOS excludes the APFS physical store of /. `--allow-disk-image` (tests only) admits loop/hdiutil disks
+  (mac-smoke.sh passes it). Closing the window or RestartApp is refused while a write runs. The GTK writer's .deb
+  command is `backpack-usb-writer-gtk` (the Go CLI owns `backpack-usb-writer`).
 - (interface fields) Manifest arg `type: interface` (+ optional `kind: any|wifi|wired|monitor`, `options`
   for fixed extras like `any`) replaces typed `wlan0`/`eth0` defaults, which never matched trixie's
   predictable names (wlp2s0, enp3s0, wlx…). manifest.interfaces(kind) reads /sys/class/net (type 803 =
@@ -369,3 +394,10 @@ make release
   DownloadISO(extras), `--download-iso --extras`, second "Download + Extras" button only when the release
   has an extras ISO. OBS screen capture: pipewire + xdg-desktop-portal-wlr + dbus-user-session in its
   packages, sway.config exports WAYLAND_DISPLAY/XDG_CURRENT_DESKTOP to the user bus. Not yet ISO-boot tested.
+- (build fixes) Hook 0200-cleanup deletes /usr/share/doc but keeps every `*/copyright` (licence
+  notices must ship). `make ventoy` rm's the old build/ventoy-dist ISO first (xorriso exits 32 on an
+  existing -outdev) and shows xorriso's output when it fails. Makefile logs `lb config` to
+  build/logs/config.log (tail on failure). fetch-upstream.sh parses the manifest to a temp file (a
+  python error in a pipe was ignored). tools/ventoy/*.sh detach only loops of their own image
+  (`losetup -j`), never `losetup -D` (host-wide). tools/docker/edex-deb.sh logs each step and tails it
+  (a `| tail` hid npm/electron-builder failures).

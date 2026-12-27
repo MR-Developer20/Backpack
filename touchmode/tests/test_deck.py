@@ -4,6 +4,8 @@ Run from the repo root (CI does):
   QT_QPA_PLATFORM=offscreen BACKPACK_MANIFEST=manifest/tools.yaml PYTHONPATH=touchmode \
     python3 -m unittest discover -s touchmode/tests
 """
+import contextlib
+import io
 import os
 import sys
 import unittest
@@ -13,8 +15,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 os.environ.setdefault("BACKPACK_MANIFEST", str(Path(__file__).resolve().parents[2] / "manifest" / "tools.yaml"))
 
-from PySide6.QtCore import QEventLoop, QTimer, QUrl
+from PySide6.QtCore import QEventLoop, QMetaObject, QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 
@@ -73,6 +76,7 @@ class Driving(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls._saved_deck_env = os.environ.get("BACKPACK_DECK")
         os.environ["BACKPACK_DECK"] = "dummy-15"
         tools = manifest.load()
         cls.engine = QQmlApplicationEngine()
@@ -95,6 +99,44 @@ class Driving(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.deck.stop()
+        if cls._saved_deck_env is None:
+            os.environ.pop("BACKPACK_DECK", None)
+        else:
+            os.environ["BACKPACK_DECK"] = cls._saved_deck_env
+
+    def setUp(self):
+        if not self.deck.connected:
+            self.deck._hotplug()
+        self.assertTrue(self.deck.connected)
+        self.press("home")
+        self.deck.request.emit("section", "network")   # test_flow ends on the Data tab
+        wait(100)
+
+    def find(self, pred, root=None):
+        stack = [root or self.win.contentItem()]
+        while stack:
+            it = stack.pop()
+            if it.isVisible() and pred(it):
+                return it
+            stack.extend(it.childItems())
+        return None
+
+    def elsewhere(self):
+        """Focus the Run button (as a tap would), so the next focus change is a real one."""
+        run = self.find(lambda it: it.property("text") == "Run" and it.property("command") is not None)
+        run.forceActiveFocus(Qt.FocusReason.MouseFocusReason)
+        wait(50)
+        self.assertFalse(D.role_of(self.focus()) == "ip")
+
+    def ip_field(self):
+        f = self.find(lambda it: it.property("deckRole") == "ip" and it.metaObject().className().startswith("QQuickTextInput"))
+        self.assertIsNotNone(f)
+        return f
+
+    def open_tool(self, tid):
+        self.press("tool:" + tid)
+        wait(300)
+        self.assertEqual(self.deck._tool, tid)
 
     def press(self, tok):
         acts = self.deck._actions
@@ -159,6 +201,143 @@ class Driving(unittest.TestCase):
         self.press("section")
         wait(200)
         self.assertEqual(self.win.property("section"), "data")
+
+    # ---------------------------------------------------------------- regressions (review 2026-12-08)
+    def test_tap_does_not_select_all(self):
+        """A finger or mouse in an address field leaves its text alone; only deck focus selects it."""
+        self.open_tool("nmap")
+        f = self.ip_field()
+        self.elsewhere()
+        wait(50)
+        c = f.mapToScene(f.boundingRect().center())
+        QTest.mouseClick(self.win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(int(c.x()), int(c.y())))
+        wait(100)
+        self.assertTrue(f.hasActiveFocus())
+        self.assertEqual(f.property("selectedText"), "")
+        self.assertNotEqual(self.deck.screen(), "keypad")
+        # the window coming back to the front gives focus back the same way: still no select-all
+        self.elsewhere()
+        f.forceActiveFocus(Qt.FocusReason.ActiveWindowFocusReason)
+        wait(50)
+        self.assertEqual(f.property("selectedText"), "")
+        # the deck moving focus there does select it (the keypad's first digit replaces the text)
+        self.elsewhere()
+        self.deck._focus(f)
+        wait(50)
+        self.assertEqual(f.property("selectedText"), f.property("text"))
+        self.assertEqual(self.deck.screen(), "keypad")
+        self.press("done")
+
+    def test_no_deck_no_select_all(self):
+        self.open_tool("nmap")
+        f = self.ip_field()
+        self.deck._close()
+        self.elsewhere()
+        f.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        wait(50)
+        self.assertEqual(f.property("selectedText"), "")
+
+    def test_select_stays_inside_sheet(self):
+        """After Settings opens, focus is in the sheet; Select never presses what the sheet covers."""
+        self.open_tool("nmap")
+        run = self.find(lambda it: it.property("text") == "Run" and it.property("command") is not None)
+        self.assertIsNotNone(run)
+        self.deck._focus(run)
+        self.press("settings")
+        wait(300)
+        self.assertTrue(self.win.property("settingsOpen"))
+        scope, skip = self.deck._scope()
+        self.assertIsNone(skip)   # a sheet is the scope
+        self.assertTrue(self.deck._inside(self.focus(), scope), "focus did not move into the sheet")
+        # a sheet a finger opened while focus stayed on Run: Select moves focus in, does not run
+        run.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        state = self.win.property("runState")
+        self.press("select")
+        wait(300)
+        self.assertTrue(self.win.property("settingsOpen"))
+        self.assertEqual(self.win.property("runState"), state)
+        self.assertFalse(self.runner.running)
+        self.assertTrue(self.deck._inside(self.focus(), scope))
+        self.press("back")
+        wait(200)
+        self.assertFalse(self.win.property("settingsOpen"))
+
+    def test_close_stops_held_keys(self):
+        """Unplugged with an arrow held: no repeat timer keeps moving focus."""
+        self.open_tool("nmap")
+        idx = self.deck._actions.index("down")
+        self.deck._on_key(idx, True)
+        self.assertTrue(self.deck._repeat_wait.isActive())
+        wait(REPEAT_WAIT := D.REPEAT_DELAY_MS + 150)
+        self.assertTrue(self.deck._repeat.isActive())
+        self.deck._close()
+        for t in (self.deck._repeat, self.deck._repeat_wait, self.deck._hold):
+            self.assertFalse(t.isActive())
+        self.assertIsNone(self.deck._pressed)
+        self.assertIsNone(self.deck._pressed_action)
+        before = self.focus()
+        self.deck._repeat_tick()   # a tick already queued does nothing without a deck
+        wait(REPEAT_WAIT)
+        self.assertTrue(D.same(before, self.focus()))
+
+    def test_reopen_after_read_error(self):
+        """Still plugged in but closed by the library after a read error: the scan opens it again."""
+        old = self.deck._deck
+        old.is_open = lambda: False
+        self.deck._hotplug()
+        self.assertTrue(self.deck.connected)
+        self.assertIsNot(self.deck._deck, old)
+
+    def test_open_error_logged_once(self):
+        class Bad:
+            def deck_type(self):
+                return "Stream Deck"
+
+            def id(self):
+                return "/dev/hidraw9"
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for _ in range(3):
+                self.deck._log_open_error(Bad(), PermissionError("denied"))
+        self.assertEqual(err.getvalue().count("cannot open"), 1)
+        self.deck._open_errors.clear()
+
+    def test_output_stays_with_its_tool(self):
+        """Output and status of a run go to the tool it was started in, not the next tool opened."""
+        self.open_tool("nmap")
+        pane = self.find(lambda it: it.objectName() == "outputPane")
+        QMetaObject.invokeMethod(self.win, "runCurrent")
+        wait(300)
+        self.assertNotEqual(pane.property("text"), "")
+        self.press("home")
+        self.open_tool("arp-scan")
+        self.assertEqual(pane.property("text"), "")
+        self.assertEqual(self.win.property("runState"), "")
+        self.runner.output.emit("late line\n")   # nmap still talking
+        wait(50)
+        self.assertEqual(pane.property("text"), "")
+        self.press("back")   # closes the interface list the deck opened
+        self.press("home")
+        self.open_tool("nmap")
+        self.assertIn("late line", pane.property("text"))
+
+    def test_action_chips_keep_typed_values(self):
+        self.open_tool("nmap")
+        f = self.ip_field()
+        f.setProperty("text", "10.9.8.0/24")
+        self.win.setProperty("cmdIndex", 1)
+        wait(100)
+        self.win.setProperty("cmdIndex", 0)
+        wait(100)
+        self.assertEqual(self.ip_field().property("text"), "10.9.8.0/24")
+
+    def test_path_is_not_an_address(self):
+        """ncdu's Path "/" is text (on-screen keyboard), not the digits keypad."""
+        self.deck.request.emit("tool", "ncdu")
+        wait(500)
+        f = self.find(lambda it: it.metaObject().className().startswith("QQuickTextInput") and it.property("text") == "/")
+        self.assertIsNotNone(f)
+        self.assertEqual(f.property("deckRole"), "text")
 
 
 if __name__ == "__main__":

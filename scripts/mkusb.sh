@@ -66,10 +66,29 @@ if [ "$BYTES" -gt "$MAX_BYTES" ] && [ $FORCE = 0 ]; then
   echo "$TARGET is $((BYTES/1024/1024/1024)) GiB (> 256 GiB). Refusing without --force." >&2; exit 2
 fi
 if lsblk -no MOUNTPOINT "$TARGET" | grep -q .; then echo "$TARGET has mounted partitions; unmount first" >&2; exit 2; fi
-ROOTDEV="$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" 2>/dev/null || true)"
-[ "/dev/$ROOTDEV" != "$TARGET" ] || { echo "$TARGET holds the running system" >&2; exit 2; }
+# Whole disks behind /, /boot, /boot/efi, /usr, the live medium and active swap. findmnt -v drops
+# btrfs subvolume suffixes ("/dev/sda3[/root]"); lsblk -s walks up through LVM, LUKS and RAID.
+system_disks() {
+  local m src
+  {
+    for m in / /boot /boot/efi /efi /usr /run/live/medium; do
+      if [ -e "$m" ]; then findmnt -nvo SOURCE -T "$m" 2>/dev/null || true; fi
+    done
+    tail -n +2 /proc/swaps 2>/dev/null | while read -r src _; do
+      case "$src" in
+        /dev/*) echo "$src" ;;
+        *) findmnt -nvo SOURCE -T "${src//\\040/ }" 2>/dev/null || true ;; # a swap file
+      esac
+    done
+  } | sort -u | while read -r src; do
+    case "$src" in /dev/*) lsblk -nlpso NAME,TYPE "$src" 2>/dev/null | awk '$2 == "disk" {print $1}' || true ;; esac
+  done | sort -u
+}
+if system_disks | grep -qxF -- "$(readlink -f "$TARGET")"; then
+  echo "$TARGET holds the running system (/, /boot, swap or the live medium)" >&2; exit 2
+fi
 
-echo "Target device:"; lsblk -o NAME,SIZE,MODEL,TRAN,FSTYPE,LABEL,MOUNTPOINTS "$TARGET"
+echo "Target device:"; lsblk -o NAME,SIZE,MODEL,TRAN,FSTYPE,LABEL,MOUNTPOINT "$TARGET"
 if [ $KEEP = 1 ]; then
   # locate the existing persistence partition; its start/size (512-byte sectors) come from sysfs
   PNAME="$(lsblk -nro NAME,LABEL "$TARGET" | awk '$2=="persistence"{print $1; exit}')"

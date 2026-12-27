@@ -11,6 +11,8 @@
 #   3. README-VENTOY.txt      - drop-both-on-the-drive instructions.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# usage: make-ventoy-iso.sh [--iso FILE | FILE]   (default build/backpack.iso)
+[ "${1:-}" = --iso ] && shift
 SRC="${1:-$ROOT/build/backpack.iso}"
 OUT="$ROOT/build/ventoy-dist"
 ISONAME="backpack-ventoy.iso"
@@ -19,15 +21,20 @@ DST="$OUT/$ISONAME"
 mkdir -p "$OUT/ventoy"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
+# xorriso is chatty; keep its output in a log and show it only when a step fails
+xo() { xorriso "$@" >"$TMP/xorriso.log" 2>&1 || { cat "$TMP/xorriso.log" >&2; echo "xorriso failed (see above)" >&2; exit 1; }; }
+
 # 1. strip the persistence boot param (irrelevant under memdisk/RAM boot)
-xorriso -osirrox on -indev "$SRC" \
+xo -osirrox on -indev "$SRC" \
   -extract /boot/grub/grub.cfg "$TMP/grub.cfg" \
-  -extract /isolinux/live.cfg "$TMP/live.cfg" >/dev/null 2>&1
+  -extract /isolinux/live.cfg "$TMP/live.cfg"
 sed -i 's/ persistence//g' "$TMP/grub.cfg" "$TMP/live.cfg"
-xorriso -indev "$SRC" -outdev "$DST" \
+# xorriso refuses to overwrite an existing -outdev image (exit 32): drop the previous one
+rm -f "$DST"
+xo -indev "$SRC" -outdev "$DST" \
   -boot_image any replay -compliance no_emul_toc \
   -map "$TMP/grub.cfg" /boot/grub/grub.cfg \
-  -map "$TMP/live.cfg" /isolinux/live.cfg >/dev/null 2>&1
+  -map "$TMP/live.cfg" /isolinux/live.cfg
 
 # 2. Ventoy auto_memdisk plugin: force memdisk mode for this ISO (path is relative to the
 #    Ventoy partition root; keep the ISO at the root of the Ventoy drive).

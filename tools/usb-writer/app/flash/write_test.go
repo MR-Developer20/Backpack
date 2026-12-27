@@ -3,6 +3,7 @@ package flash
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,6 +120,14 @@ func TestRunFreshThenKeep(t *testing.T) {
 	big := fakeISO(t, 50000, 0xEE)
 	if err := Run(Options{ISO: big, Device: img, Keep: true}, func(Event) {}); err == nil {
 		t.Fatal("overlapping keep accepted")
+	}
+	// so is one whose partition table reaches past the image file into persistence
+	long := fakeISO(t, 38000, 0xEE)
+	lf, _ := os.OpenFile(long, os.O_RDWR, 0)
+	binary.Write(io.NewOffsetWriter(lf, 446+12), binary.LittleEndian, uint32(45000))
+	lf.Close()
+	if err := Run(Options{ISO: long, Device: img, Keep: true}, func(Event) {}); err == nil {
+		t.Fatal("keep accepted an image whose partition table overlaps persistence")
 	}
 }
 

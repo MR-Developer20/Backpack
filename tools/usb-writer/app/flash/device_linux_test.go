@@ -40,3 +40,46 @@ func TestLoopDevice(t *testing.T) {
 	}
 	t.Log(strings.Join(log, "\n"))
 }
+
+func TestParseDiskAncestors(t *testing.T) {
+	// lsblk -nlpso NAME,TYPE for / on LVM on LUKS, on btrfs, and on RAID1
+	cases := map[string][]string{
+		"/dev/mapper/vg-root lvm\n/dev/mapper/luks-1234 crypt\n/dev/nvme0n1p3 part\n/dev/nvme0n1 disk\n": {"/dev/nvme0n1"},
+		"/dev/sda3 part\n/dev/sda disk\n":                                                {"/dev/sda"},
+		"/dev/md0 raid1\n/dev/sda1 part\n/dev/sda disk\n/dev/sdb1 part\n/dev/sdb disk\n": {"/dev/sda", "/dev/sdb"},
+		"": nil,
+	}
+	for in, want := range cases {
+		if got := parseDiskAncestors(in); strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%q: got %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestParseSwaps(t *testing.T) {
+	in := "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/dm-1  partition\t8388604\t0\t-2\n/swap\\040file file 1024 0 -3\n"
+	if got := strings.Join(parseSwaps(in), ","); got != "/dev/dm-1,/swap file" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestFilterDrivesOldLsblk(t *testing.T) {
+	// util-linux < 2.37: MOUNTPOINT (one string) instead of MOUNTPOINTS
+	out := `{"blockdevices":[
+	 {"name":"sda","path":"/dev/sda","size":512110190592,"tran":"usb","rm":false,"hotplug":true,"type":"disk","serial":"SSD1","children":[
+	   {"name":"sda1","path":"/dev/sda1","type":"part","mountpoint":"/boot/efi"}]},
+	 {"name":"sdb","path":"/dev/sdb","size":32017047552,"model":"Ultra Fit","vendor":"SanDisk ","tran":"usb","rm":true,"type":"disk","serial":"4C53","children":[
+	   {"name":"sdb1","path":"/dev/sdb1","type":"part","label":"persistence","mountpoint":"/media/u/persistence"}]}]}`
+	devs, err := parseLsblk([]byte(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := filterDrives(devs, map[string]bool{"/dev/sda": true}) // sda holds /boot/efi: a system disk
+	if len(got) != 1 || got[0].Path != "/dev/sdb" || got[0].ID != "4C53" || !got[0].Persistence ||
+		strings.Join(got[0].Mounted, ",") != "/dev/sdb1" || got[0].Name != "SanDisk Ultra Fit" {
+		t.Fatalf("got %+v", got)
+	}
+	if why := inUse(devs[0]); !strings.Contains(why, "/boot/efi") {
+		t.Fatalf("system mount not caught: %q", why)
+	}
+}

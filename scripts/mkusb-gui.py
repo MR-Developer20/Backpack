@@ -2,7 +2,8 @@
 """Simple GTK4 front-end for scripts/mkusb.sh: pick an ISO and a USB stick, write it.
 
 Runs mkusb.sh through pkexec (graphical password prompt) and streams its output.
-Only USB / hot-pluggable whole disks are offered; the disk holding / is never listed.
+Only USB / hot-pluggable whole disks are offered; disks holding the running system (/, /boot,
+/boot/efi, swap, the live medium) are never listed.
 Needs python3-gi + GTK 4.10+ (stock on Ubuntu 24.04+/Debian trixie desktops).
 """
 import json
@@ -28,30 +29,64 @@ def human(n):
         n /= 1000
 
 
-def root_disk():
+SYSTEM_PATHS = ("/", "/boot", "/boot/efi", "/efi", "/usr", "/run/live/medium")
+
+
+def _out(cmd):
     try:
-        src = subprocess.run(["findmnt", "-no", "SOURCE", "/"], capture_output=True, text=True).stdout.strip()
-        pk = subprocess.run(["lsblk", "-no", "PKNAME", src], capture_output=True, text=True).stdout.split()
-        return "/dev/" + pk[0] if pk else ""
+        return subprocess.run(cmd, capture_output=True, text=True).stdout
     except OSError:
         return ""
 
 
+def system_disks():
+    """Whole disks behind /, /boot, /boot/efi, the live medium and active swap.
+
+    findmnt -v drops btrfs subvolume suffixes ("/dev/sda3[/root]"); lsblk -s walks up through
+    LVM, LUKS and RAID to the disk(s) underneath.
+    """
+    sources = []
+    for p in SYSTEM_PATHS:
+        if os.path.exists(p):
+            sources += _out(["findmnt", "-nvo", "SOURCE", "-T", p]).split()
+    try:
+        with open("/proc/swaps") as f:
+            for line in f.read().splitlines()[1:]:
+                if line.split():
+                    sw = line.split()[0].replace("\\040", " ")
+                    sources += [sw] if sw.startswith("/dev/") else _out(["findmnt", "-nvo", "SOURCE", "-T", sw]).split()
+    except OSError:
+        pass
+    disks = set()
+    for src in sources:
+        if src.startswith("/dev/"):
+            for line in _out(["lsblk", "-nlpso", "NAME,TYPE", src]).splitlines():
+                f = line.split()
+                if len(f) == 2 and f[1] == "disk":
+                    disks.add(f[0])
+    return disks
+
+
 def usb_disks():
     """[{path, label, size, has_persistence, mounted:[parts]}] for removable/USB whole disks."""
-    out = subprocess.run(
-        ["lsblk", "-J", "-b", "-o", "NAME,PATH,SIZE,MODEL,VENDOR,TRAN,RM,HOTPLUG,TYPE,LABEL,MOUNTPOINTS"],
-        capture_output=True, text=True).stdout
-    rootdev = root_disk()
+    cols = "NAME,PATH,SIZE,MODEL,VENDOR,TRAN,RM,HOTPLUG,TYPE,LABEL,"
+    out = _out(["lsblk", "-J", "-b", "-o", cols + "MOUNTPOINTS"])
+    if not out:  # util-linux < 2.37 has no MOUNTPOINTS column
+        out = _out(["lsblk", "-J", "-b", "-o", cols + "MOUNTPOINT"])
+
+    def mounts(x):
+        return [m for m in (x.get("mountpoints") or [x.get("mountpoint")]) if m]
+
+    system = system_disks()
     disks = []
     for d in json.loads(out or '{"blockdevices":[]}')["blockdevices"]:
-        if d.get("type") != "disk" or d["path"] == rootdev or not int(d.get("size") or 0):
+        if d.get("type") != "disk" or d["path"] in system or not int(d.get("size") or 0):
             continue
         if d.get("tran") != "usb" and not d.get("rm") and not d.get("hotplug"):
             continue
         kids = d.get("children") or []
-        mounted = [k["path"] for k in kids if any(k.get("mountpoints") or [])]
-        if any(d.get("mountpoints") or []):
+        mounted = [k["path"] for k in kids if mounts(k)]
+        if mounts(d):
             mounted.append(d["path"])
         name = " ".join(x.strip() for x in (d.get("vendor"), d.get("model")) if x and x.strip()) or "disk"
         disks.append({

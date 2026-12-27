@@ -1,0 +1,204 @@
+"""Runner: streamed tools run in their own process group; Stop is asynchronous and reaches the whole
+group (SIGTERM, then SIGKILL); output is decoded as UTF-8 across reads; window-frame bookkeeping.
+
+Run from the repo root (CI does):
+  QT_QPA_PLATFORM=offscreen BACKPACK_MANIFEST=manifest/tools.yaml PYTHONPATH=touchmode \
+    python3 -m unittest discover -s touchmode/tests
+"""
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QProcess, QTimer
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlEngine
+
+app = QGuiApplication.instance() or QGuiApplication(sys.argv)
+
+from backpack_touch import runner as R, windows as W  # noqa: E402
+
+SH = {"id": "sh", "gui": False, "commands": [{"cmd": "sh", "needs_root": False, "tty": False, "args": [
+    {"name": "c", "type": "flag", "flag": "-c", "default": True, "required": False, "sep": None},
+    {"name": "script", "type": "string", "flag": None, "default": "", "required": True, "sep": None},
+]}]}
+
+
+def wait(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+def wait_for(cond, ms=5000):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        if cond():
+            return True
+        wait(20)
+    return cond()
+
+
+def alive(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+class Recorder:
+    def __init__(self, r):
+        self.out, self.finished, self.stopped, self.errors = [], [], [], []
+        r.output.connect(self.out.append)
+        r.finished.connect(self.finished.append)
+        r.stopped.connect(lambda: self.stopped.append(True))
+        r.error.connect(self.errors.append)
+
+    @property
+    def text(self):
+        return "".join(self.out)
+
+
+class RunnerStop(unittest.TestCase):
+    def setUp(self):
+        self.r = R.Runner([SH])
+        self.rec = Recorder(self.r)
+
+    def tearDown(self):
+        self.r.shutdown()
+
+    def start(self, script):
+        self.r.run("sh", 0, {"script": script})
+        self.assertTrue(wait_for(lambda: self.r.pid > 0))
+
+    def pids_from_output(self, n):
+        self.assertTrue(wait_for(lambda: len(self.rec.text.split()) >= n), self.rec.text)
+        return [int(x) for x in self.rec.text.split()[:n]]
+
+    def test_tool_leads_its_own_process_group(self):
+        self.start("sleep 30")
+        pid = self.r.pid
+        self.assertEqual(os.getpgid(pid), pid)
+        self.assertNotEqual(os.getpgid(pid), os.getpgrp())
+        self.assertEqual(self.r.stopCommand, f"kill -TERM -- -{pid}")
+
+    def test_stop_does_not_block_and_escalates_to_the_whole_group(self):
+        # the shell ignores SIGTERM (and so does its sleep): only the SIGKILL escalation ends them
+        self.start("trap '' TERM; sleep 30 & echo $$ $!; wait; wait; wait")
+        sh, grandchild = self.pids_from_output(2)
+        t = time.monotonic()
+        self.r.stop()
+        self.assertLess(time.monotonic() - t, 0.2, "Stop blocked the event loop")
+        wait(300)
+        self.assertTrue(alive(sh) and alive(grandchild), "SIGTERM is ignored: both still run")
+        self.assertTrue(self.r.running)
+        self.assertTrue(wait_for(lambda: not alive(grandchild) and not self.r.running, 4000))
+        self.assertFalse(alive(sh))
+        self.assertEqual(self.rec.stopped, [True])
+        self.assertEqual(self.rec.finished, [])
+        self.assertEqual(self.rec.errors, [], "a requested stop is not an error (Crashed)")
+
+    def test_term_reaches_the_grandchild(self):
+        # the shell survives SIGTERM (handler), its sleep does not: the signal went to the group
+        self.start("trap 'echo term' TERM; sleep 30 & echo $$ $!; wait; wait")
+        sh, grandchild = self.pids_from_output(2)
+        self.r.stop()
+        self.assertTrue(wait_for(lambda: not alive(grandchild), 1000), "SIGTERM did not reach the sleep")
+        self.assertTrue(wait_for(lambda: not self.r.running, 3000))
+        self.assertIn("term", self.rec.text)
+        self.assertEqual(self.rec.stopped, [True])
+
+    def test_normal_exit_is_finished_and_frees_the_process(self):
+        self.start("exit 3")
+        self.assertTrue(wait_for(lambda: not self.r.running))
+        self.assertEqual(self.rec.finished, [3])
+        self.assertEqual(self.rec.stopped, [])
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertEqual(self.r.findChildren(QProcess), [], "the QProcess was not deleted")
+
+    def test_late_finish_of_a_replaced_run_does_not_clear_the_new_one(self):
+        self.start("sleep 30")
+        old = self.r.pid
+        self.r.run("sh", 0, {"script": "sleep 30"})   # stops the old one in the background
+        self.assertTrue(wait_for(lambda: not alive(old), 3000))
+        wait(200)
+        self.assertTrue(self.r.running)
+        self.assertNotEqual(self.r.pid, old)
+        self.assertEqual(self.rec.finished + self.rec.stopped, [])
+
+    def test_shutdown_kills_the_group(self):
+        self.start("trap '' TERM; sleep 30 & echo $$ $!; wait; wait")
+        sh, grandchild = self.pids_from_output(2)
+        self.r.shutdown()
+        self.assertTrue(wait_for(lambda: not alive(grandchild) and not alive(sh), 1000))
+
+    def test_root_tool_is_signalled_through_sudo(self):
+        p = mock.Mock(sudo=True)
+        p.processId.return_value = 4242
+        with mock.patch.object(R, "_kill_targets", return_value=["-4242", "4250"]), \
+             mock.patch.object(R.QProcess, "startDetached") as sd:
+            R._signal_tool(p, "KILL")
+        sd.assert_called_once_with("sudo", ["-n", "kill", "-KILL", "--", "-4242", "4250"])
+
+    def test_kill_targets_never_name_the_launchers_group(self):
+        import subprocess
+        child = subprocess.Popen(["sleep", "30"])   # in our process group, not a leader
+        try:
+            self.assertEqual(R._kill_targets(child.pid), [str(child.pid)])
+        finally:
+            child.kill()
+            child.wait()
+
+
+class Utf8(unittest.TestCase):
+    def test_character_split_across_reads(self):
+        r = R.Runner([SH])
+        rec = Recorder(r)
+        r.run("sh", 0, {"script": r"printf '\303'; sleep 0.3; printf '\251\n'"})
+        self.assertTrue(wait_for(lambda: rec.finished == [0]))
+        self.assertEqual(rec.text, "é\n")
+        self.assertGreaterEqual(len(rec.out), 1)
+
+
+class Frames(unittest.TestCase):
+    def setUp(self):
+        self.engine = QQmlEngine()
+        self.w = W.Windows(self.engine)
+        self.w._component = mock.Mock()
+        self.w._component.create.side_effect = lambda: mock.MagicMock()
+        self.patches = [mock.patch.object(W, "swaymsg"), mock.patch.object(W, "sway_get", return_value={})]
+        self.sway = self.patches[0].start()
+        self.patches[1].start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    def test_frame_closing_while_its_bar_is_pending_frames_the_next(self):
+        a, b = W.Frame(1, 100, (0, 0), False), W.Frame(2, 200, (0, 0), False)
+        self.w._frames = {1: a, 2: b}
+        self.w._queue = [a, b]
+        self.w._next_bar()
+        self.assertIs(self.w._pending, a)
+        self.w._closed(1)
+        self.assertIs(self.w._pending, b)
+        self.assertIsNotNone(b.bar)
+        b.bar.show.assert_called_once()
+
+    def test_apply_skips_a_frame_whose_bar_went_away(self):
+        f = W.Frame(1, 100, (0, 0), False)
+        f.frame_con, f.bar_con, f.bar = 10, 11, mock.MagicMock()
+        self.w._frames = {1: f}
+        self.w._closed(11)   # the bar's own window closed
+        self.assertIsNone(f.bar)
+        self.w._apply(f, {"x": 0, "y": 0, "width": 1280, "height": 800})
+        self.w._apply_all()
+        self.sway.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

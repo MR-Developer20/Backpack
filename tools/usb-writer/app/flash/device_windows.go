@@ -37,11 +37,14 @@ type psDisk struct {
 	Bus      string
 	IsBoot   bool
 	IsSystem bool
+	Serial   string
+	UniqueID string
 	Letters  []string
 }
 
 const psDisks = `$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -Depth 3 -InputObject @(Get-Disk | ForEach-Object {
  [pscustomobject]@{ Number=$_.Number; Name="$($_.FriendlyName)"; Size=$_.Size; Bus="$($_.BusType)"; IsBoot=$_.IsBoot; IsSystem=$_.IsSystem;
+  Serial="$($_.SerialNumber)"; UniqueID="$($_.UniqueId)";
   Letters=@(Get-Partition -DiskNumber $_.Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object { "$($_.DriveLetter):" }) } })`
 
 func disks() ([]psDisk, error) {
@@ -72,6 +75,17 @@ func ListDrives() ([]Drive, error) {
 	if err != nil {
 		return nil, err
 	}
+	out := filterDrives(all)
+	for i := range out {
+		if f, err := os.Open(out[i].Path); err == nil { // the app runs elevated, so it can read the disk
+			_, out[i].Persistence = FindPersistence(f)
+			f.Close()
+		}
+	}
+	return out, nil
+}
+
+func filterDrives(all []psDisk) []Drive {
 	var out []Drive
 	for _, d := range all {
 		if !removableBus(d.Bus) || d.IsBoot || d.IsSystem || d.Size == 0 {
@@ -79,16 +93,17 @@ func ListDrives() ([]Drive, error) {
 		}
 		dr := Drive{Path: physPath(d.Number), Display: fmt.Sprintf("Disk %d", d.Number), Name: strings.TrimSpace(d.Name),
 			Bus: strings.ToUpper(d.Bus), Size: d.Size, Mounted: d.Letters}
+		for _, id := range []string{d.Serial, d.UniqueID, d.Name} {
+			if dr.ID = strings.TrimSpace(id); dr.ID != "" {
+				break
+			}
+		}
 		if dr.Mounted == nil {
 			dr.Mounted = []string{}
 		}
-		if f, err := os.Open(dr.Path); err == nil { // the app runs elevated, so it can read the disk
-			_, dr.Persistence = FindPersistence(f)
-			f.Close()
-		}
 		out = append(out, dr)
 	}
-	return out, nil
+	return out
 }
 
 func diskNumber(path string) (int, error) {
@@ -143,7 +158,7 @@ func lockVolumes(n int, emit func(Event)) ([]windows.Handle, error) {
 	return locked, nil
 }
 
-func openDisk(path string, emit func(Event)) (*device, error) {
+func openDisk(path string, want Expect, emit func(Event)) (*device, error) {
 	n, err := diskNumber(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s is not a disk (expected \\\\.\\PhysicalDriveN)", path)
@@ -163,6 +178,11 @@ func openDisk(path string, emit func(Event)) (*device, error) {
 	}
 	if !found {
 		return nil, fmt.Errorf("disk %d not found", n)
+	}
+	// the same filter as the drive list, and the drive the user chose: checked before any
+	// volume is locked
+	if _, err := checkTarget(filterDrives(all), physPath(n), want, strings.EqualFold); err != nil {
+		return nil, err
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return nil, errors.New("writing a drive needs administrator rights")
@@ -191,9 +211,10 @@ func openDisk(path string, emit func(Event)) (*device, error) {
 		return nil, fmt.Errorf("disk size: %w", err)
 	}
 	d := &device{File: os.NewFile(uintptr(h), p), Size: size, release: release}
-	d.after = func(emit func(Event)) {
+	d.after = func(emit func(Event)) error {
 		emit(Event{Log: "Asking Windows to re-read the drive"})
 		windows.DeviceIoControl(h, ioctlDiskUpdateProperties, nil, 0, nil, 0, &ret, nil)
+		return nil
 	}
 	return d, nil
 }
